@@ -167,7 +167,7 @@ try:
     with open(cj, encoding="utf-8") as f:
         res = json.load(f)
 except Exception:
-    print("deep\n无法解析静态检查结果\n\n-U15")
+    print("deep\n无法解析静态检查结果\n\n-U15\n")
     sys.exit(0)
 if isinstance(res, dict) and res.get("ok"):
     with open(cf, "w", encoding="utf-8") as f:
@@ -176,7 +176,8 @@ tier = res.get("review_tier") if res.get("review_tier") in ("fast", "deep") else
 reason = " ".join(str(res.get("review_tier_reason") or "").split())
 head = str(res.get("head") or "").strip()
 dmode = str(res.get("diff_mode") or "-W").strip()
-for v in (tier, reason, head, dmode):
+refs = " ".join(res.get("diff_refs") or [])
+for v in (tier, reason, head, dmode, refs):
     print(v)
 PY
 )
@@ -185,6 +186,7 @@ REVIEW_TIER=${meta_lines[1]:-deep}
 REVIEW_TIER_REASON=${meta_lines[2]:-}
 HEAD_REV=${meta_lines[3]:-}
 DIFF_MODE=${meta_lines[4]:--W}
+DIFF_REFS=${meta_lines[5]:-}
 [[ $REVIEW_TIER == fast ]] || REVIEW_TIER=deep
 rm -f "$CHECK_JSON"
 # 返工后要判断上次为什么没改好，改动再小也细审
@@ -214,96 +216,11 @@ rec review_tier "$REVIEW_TIER"
 rec review_tier_reason "$REVIEW_TIER_REASON"
 rec diff_mode "$DIFF_MODE"
 
-PROMPT=$(python3 -I - "$SKILL/references/review-rules.md" "$BRIEF_FILE" "$OUT_FILE" "$CHECK_FILE" "$DIFF_FILE" "$STATE" "$ROOT" "$B" "$REVIEWER" "$IS_REREVIEW" "$PREV_REVIEW" "$TIER_LABEL" "$REVIEW_TIER_REASON" "$DIFF_MODE" "$SKILL/scripts" <<'PY'
-import os, re, sys
-
-(
-    rules_p, brief_p, out_p, check_p, diff_p, state, root, batch, reviewer,
-    is_re_s, prev_rev_p, tier_lbl, tier_reason, diff_mode, scripts_dir
-) = sys.argv[1:16]
-sys.path.insert(0, scripts_dir)
-import rework
-is_rereview = is_re_s == "1"
-
-def read_limited(path, limit=24000):
-    if not path or not os.path.exists(path):
-        return "（文件不存在）"
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            txt = f.read()
-    except OSError:
-        return "（读取失败）"
-    if len(txt) > limit:
-        return txt[:limit] + f"\n...（已截断，完整内容见 {path}）"
-    return txt.strip() or "（为空）"
-
-shots = []
-seen = set()
-img_ext = (".png", ".jpg", ".jpeg", ".webp")
-
-def add_shot(p):
-    if not p:
-        return
-    cand = p if os.path.isabs(p) else os.path.join(root, p)
-    real = os.path.normpath(cand)
-    if real in seen:
-        return
-    if os.path.isfile(real) and real.lower().endswith(img_ext):
-        seen.add(real)
-        shots.append(real)
-
-img_re = re.compile(r"[^\s`'\"()\[\],;<>]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
-for src in (brief_p, out_p):
-    if os.path.exists(src):
-        try:
-            with open(src, encoding="utf-8", errors="replace") as f:
-                for m in img_re.finditer(f.read()):
-                    add_shot(m.group(0))
-        except OSError:
-            pass
-
-for dname in (batch, f"{batch}-shots", "shots"):
-    dpath = os.path.join(state, dname)
-    if os.path.isdir(dpath):
-        for cur_root, _, files in os.walk(dpath):
-            for fn in sorted(files):
-                if fn.lower().endswith(img_ext):
-                    add_shot(os.path.join(cur_root, fn))
-            if len(shots) >= 30:
-                break
-
-shots = shots[:30]
-shots_block = "\n".join(f"- {p}" for p in shots) if shots else "无"
-
-parts = [
-    read_limited(rules_p, 12000),
-    f"\n---\n## 审核档位\n{tier_lbl}（{tier_reason}）",
-]
-if is_rereview:
-    prev_must = "\n".join(rework.must_fix(prev_rev_p)) or "（见上一轮审核文件）"
-    parts.append(
-        "\n---\n## 返工后的复审（重要）\n"
-        "本次只看两件事：\n"
-        "1. 上一轮「必须改」的改好了没有；没改好的，先查清上次的改法为什么没起作用，再给一种不同的改法；\n"
-        "2. 新改动有没有弄坏别的。\n"
-        "下面的 diff 已从上一轮审核时的提交算起，不要从头再审一遍。\n\n"
-        "### 上一轮必须改\n" + prev_must
-    )
-parts.extend([
-    "\n---\n## 批次说明\n" + f"路径：{brief_p}\n\n" + read_limited(brief_p, 20000),
-    "\n---\n## 干活汇报\n" + f"路径：{out_p}\n\n" + read_limited(out_p, 20000),
-    "\n---\n## 静态检查（check.py）\n" + read_limited(check_p, 12000),
-    "\n---\n## 代码 diff（" + diff_mode + "，已备齐）\n" + f"路径：{diff_p}（不够时再按需只读单个文件）\n\n" + read_limited(diff_p, 36000),
-    "\n---\n## 截图路径\n" + shots_block,
-])
-if reviewer == "claude":
-    parts.append("\n只能读文件和查资料，不能运行命令。")
-elif reviewer == "agy":
-    parts.append("\n严格只读：不要修改、创建或删除任何文件，不要运行会改动仓库的命令。")
-
-print("\n".join(parts))
-PY
-)
+PACKET_ARGS=(--skill "$SKILL" --refs "$DIFF_REFS" --brief "$BRIEF_FILE" --out "$OUT_FILE" --check "$CHECK_FILE" --diff "$DIFF_FILE"
+  --state "$STATE" --root "$ROOT" --batch "$B" --reviewer "$REVIEWER" --tier "$TIER_LABEL" --tier-reason "$REVIEW_TIER_REASON"
+  --prev-review "$PREV_REVIEW")
+(( IS_REREVIEW )) && PACKET_ARGS+=(--rereview)
+PROMPT=$(python3 -I "$SKILL/scripts/review_packet.py" "${PACKET_ARGS[@]}")
 
 repo_snapshot() {
   python3 -I - "$ROOT" "$STATE" <<'PY'
@@ -347,63 +264,18 @@ RAW_OUT="$STATE/.$B.review-raw.tmp.$$"
 tool_rc=0
 tok="?"
 conv=""
+cache_read=""
+cost=""
+calls=""
 print -r -- "start $(date '+%F %T') code=$CODE reviewer=$REVIEWER parent=${PARENT_CODE:-无} model=$MODEL effort=$EFFORT" > "$LOG"
 
 if [[ $REVIEWER == claude ]]; then
-  NEW_SID=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
-  conv=$NEW_SID
-  RAW_TMP="$STATE/.$B.review-claude.tmp.$$"
-  READONLY_ALLOWED=(Read Grep Glob WebSearch WebFetch)
-  READONLY_DENIED=(Edit Write NotebookEdit Bash)
-  CLAUDE_CLEAN_EXEC=(python3 -I -c $'import os, sys\nfor k in list(os.environ):\n    if k.startswith(("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_")) or k == "CLAUDE_EFFORT":\n        if not any(t in k.upper() for t in ("TOKEN", "KEY", "AUTH", "CRED")):\n            os.environ.pop(k, None)\nos.execvp(sys.argv[1], sys.argv[1:])')
-  CLAUDE_ARGS=(-p --permission-mode default)
-  [[ -n $MODEL ]] && CLAUDE_ARGS+=(--model "$MODEL")
-  [[ -n $EFFORT ]] && CLAUDE_ARGS+=(--effort "$EFFORT")
-  CLAUDE_ARGS+=(--output-format json --session-id "$NEW_SID" --allowedTools "${READONLY_ALLOWED[@]}" --disallowedTools "${READONLY_DENIED[@]}")
-  print -r -- "session id: $NEW_SID" >> "$LOG"
-  printf '%s' "$PROMPT" | env -u AGY_CODE -u AGY_ROLE -u AGY_BATCH "${CLAUDE_CLEAN_EXEC[@]}" claude "${CLAUDE_ARGS[@]}" > "$RAW_TMP" 2>> "$LOG"
+  conv=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
+  print -r -- "session id: $conv" >> "$LOG"
+  parsed=$(printf '%s' "$PROMPT" | python3 -I "$SKILL/scripts/claude_ro.py" --out "$RAW_OUT" --log "$LOG" \
+    --model "$MODEL" --effort "$EFFORT" --session-id "$conv")
   tool_rc=$?
-  parsed=$(python3 -I - "$RAW_TMP" "$RAW_OUT" "$NEW_SID" "$tool_rc" <<'PY'
-import json, sys
-raw_tmp, raw_out, expected_sid, rc_s = sys.argv[1:5]
-rc = int(rc_s)
-raw = ""
-try:
-    with open(raw_tmp, encoding="utf-8", errors="replace") as f:
-        raw = f.read()
-except OSError:
-    raw = ""
-tok = "?"
-sid = expected_sid
-text = raw
-try:
-    obj = json.loads(raw)
-except ValueError:
-    obj = None
-if isinstance(obj, dict):
-    if isinstance(obj.get("result"), str):
-        text = obj["result"]
-    actual_sid = obj.get("session_id")
-    if isinstance(actual_sid, str) and actual_sid.strip():
-        sid = actual_sid.strip()
-    usage = obj.get("usage")
-    if isinstance(usage, dict):
-        keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-        nums = [usage.get(k) for k in keys if isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)]
-        if nums:
-            tok = str(int(sum(nums)))
-if rc == 0:
-    with open(raw_out, "w", encoding="utf-8") as f:
-        f.write(text)
-elif raw.strip():
-    with open(raw_out, "w", encoding="utf-8") as f:
-        f.write(text)
-print(f"{tok}\t{sid}")
-PY
-)
-  tok=${parsed%%$'\t'*}
-  conv=${parsed#*$'\t'}
-  rm -f "$RAW_TMP"
+  IFS=$'\t' read -r tok conv cache_read cost calls <<< "$parsed"
 
 elif [[ $REVIEWER == codex ]]; then
   CODEX_ARGS=(exec)
@@ -578,7 +450,7 @@ def _normalize_sections(body_lines):
     out = []
     cur_sec = ""
     sec_re = re.compile(r"^(?:\*\*)?(必须改|需要老板看|建议(?:（不返工）|\(不返工\))?)(?:\*\*)?[：:]?\s*$")
-    stop_sec_re = re.compile(r"^(?:#{1,6}\s+|---\s*$|(?:\*\*)?(?:核验依据|验收核验|审核依据|证据|检查结果|说明|备注|补充|总结|结论|档位)(?:\*\*)?[：:])")
+    stop_sec_re = re.compile(r"^(?:#{1,6}\s+|---\s*$|(?:\*\*)?(?:核对过|核验依据|验收核验|审核依据|证据|检查结果|说明|备注|补充|总结|结论|档位)(?:\*\*)?[：:])")
     for raw_ln in body_lines:
         st = raw_ln.strip()
         m_sec = sec_re.match(st)
@@ -722,6 +594,7 @@ print -r -- "end $(date '+%F %T') exit=$final_rc verdict=$VERDICT tier=$REVIEW_T
 rec end "$(date +%s)"
 rec rc "$final_rc"
 rec tokens "${tok:-?}"
+rec_usage
 [[ -n $conv ]] && rec conv "$conv"
 rec review_verdict "$VERDICT"
 rec review_file "$REVIEW_FILE"
@@ -742,9 +615,9 @@ fi
 
 sug_note=""
 (( ${SUGGEST_COUNT:-0} > 0 )) && sug_note="（另有 ${SUGGEST_COUNT} 条建议）"
-ledger review "$B" "$final_rc" "${tok:-?}" "$CODE $REVIEWER $REVIEW_TIER $VERDICT${${dirty_repo:#0}:+ 仓库被改}"
+ledger review "$B" "$final_rc" "${tok:-?}" "$CODE $REVIEWER $REVIEW_TIER $VERDICT${${dirty_repo:#0}:+ 仓库被改}$use_note"
 (( dirty_repo )) && print -r -- "警告：审核（${CODE}）期间仓库被修改，已强制改为「结论：问老板」。"
-print -r -- "审核 ${B}（${CODE}，${REVIEWER}，${TIER_LABEL}）${HEADLINE}${sug_note} token=${tok:-?} exit=${final_rc}"
+print -r -- "审核 ${B}（${CODE}，${REVIEWER}，${TIER_LABEL}）${HEADLINE}${sug_note} token=${tok:-?}${use_note} exit=${final_rc}"
 print -r -- "审核文件：${REVIEW_FILE}"
 exit $final_rc
 }

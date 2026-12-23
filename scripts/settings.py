@@ -240,9 +240,16 @@ SPECS = (
     {
         "alias": "worker-context",
         "key": "AGY_WORKER_CONTEXT",
-        "default": "400000",
+        "default": "200000",
         "check": "worker_context",
         "desc": f"worker auto-compact token limit (0 = unlimited, max {WORKER_CONTEXT_MAX})",
+    },
+    {
+        "alias": "worker-budget",
+        "key": "AGY_WORKER_BUDGET",
+        "default": "3000000",
+        "check": "worker_budget",
+        "desc": "tokens a batch may use before it is told to wrap up (0 = unlimited)",
     },
     {
         "alias": "idle",
@@ -397,18 +404,8 @@ def strip_agy_effort_suffix(model):
     return m
 
 
-def lower_effort(effort):
-    """把推理强度降低一档（用于非 agy 工具走快审）。"""
-    e = (effort or "").strip().lower()
-    order = ("low", "medium", "high", "xhigh", "max")
-    if e in order:
-        idx = order.index(e)
-        return order[max(0, idx - 1)]
-    return e
-
-
 def _compute_review_fast(raw_val, reviewer_info, worker_info):
-    """计算快审模型与强度：agy 下 auto=干活模型同系列 high；其他工具=审核模型强度降一档。"""
+    """计算快审模型与强度：agy 下 auto=干活模型同系列 high；其他工具=审核的模型和强度。"""
     tool = (reviewer_info.get("tool") or "").strip().lower()
     val = (raw_val or "").strip()
     is_auto = (not val) or val.lower() == "auto"
@@ -420,7 +417,7 @@ def _compute_review_fast(raw_val, reviewer_info, worker_info):
         eff = infer_agy_effort(val) or "high"
         return val, eff, auto_model, "high"
     auto_model = reviewer_info.get("model") or ""
-    auto_eff = lower_effort(reviewer_info.get("effort") or "")
+    auto_eff = reviewer_info.get("effort") or ""
     model = auto_model if is_auto else val
     return model, auto_eff, auto_model, auto_eff
 
@@ -845,10 +842,24 @@ def validate(name, value, env=None, probes=None, home=None, role_tool=None):
                 "error": f"{spec['alias']} must be 0 (unlimited) or an integer in 1-{WORKER_CONTEXT_MAX}",
                 "error_key": "cli.err.invalid_enum",
                 "error_args": {"alias": spec["alias"], "val": val, "expected": f"0 or 1-{WORKER_CONTEXT_MAX}"},
-                "options": ["0", "200000", "300000", "400000", str(WORKER_CONTEXT_MAX)],
+                "options": ["0", "150000", "200000", "300000", str(WORKER_CONTEXT_MAX)],
                 "warning": "",
             }
-        return {"ok": True, "spec": spec, "value": str(int(val)), "error": "", "options": ["0", "200000", "300000", "400000", str(WORKER_CONTEXT_MAX)], "warning": ""}
+        return {"ok": True, "spec": spec, "value": str(int(val)), "error": "", "options": ["0", "150000", "200000", "300000", str(WORKER_CONTEXT_MAX)], "warning": ""}
+    if check == "worker_budget":
+        opts = ["0", "1500000", "3000000", "5000000"]
+        if not re.fullmatch(r"[0-9]+", val):
+            return {
+                "ok": False,
+                "spec": spec,
+                "value": val,
+                "error": f"{spec['alias']} must be an integer >= 0 (0 = unlimited)",
+                "error_key": "cli.err.invalid_enum",
+                "error_args": {"alias": spec["alias"], "val": val, "expected": ">= 0"},
+                "options": opts,
+                "warning": "",
+            }
+        return {"ok": True, "spec": spec, "value": str(int(val)), "error": "", "options": opts, "warning": ""}
     if check == "idle":
         try:
             num = float(val)

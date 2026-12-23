@@ -21,7 +21,7 @@ ALLOWED_ZH_WORDS = {
     "tab", "esc", "q", "end", "pgup", "pgdn", "j", "k", "g", "r", "l", "t", "s", "a",
     "auto", "en", "zh", "gentle", "balanced", "extreme", "low", "medium", "high", "xhigh", "max", "ultra",
     "lang", "mode", "heavy", "workers", "idle", "planner", "model", "effort",
-    "boss", "reviewer", "worker", "fix-rounds", "boss-context", "worker-context", "prio", "normal", "ask", "ask-effort",
+    "boss", "reviewer", "worker", "fix-rounds", "boss-context", "worker-context", "worker-budget", "prio", "normal", "ask", "ask-effort",
     "boss-model", "boss-effort", "planner-model", "planner-effort",
     "reviewer-model", "reviewer-effort", "review-fast-model", "worker-model", "worker-effort",
     "id", "group", "key", "val", "value", "msg", "message", "path", "list", "status",
@@ -37,7 +37,7 @@ ALLOWED_ZH_WORDS = {
     "agy_planner_model", "agy_planner_effort",
     "agy_reviewer", "agy_reviewer_model", "agy_reviewer_effort", "agy_review_fast_model",
     "agy_worker", "agy_worker_model", "agy_worker_effort",
-    "agy_fix_rounds", "agy_boss_context", "agy_worker_context", "agy_ask_effort",
+    "agy_fix_rounds", "agy_boss_context", "agy_worker_context", "agy_worker_budget", "agy_ask_effort",
     "agy_solo_wait", "agy_mem_floor", "agy_cpu_floor",
 }
 

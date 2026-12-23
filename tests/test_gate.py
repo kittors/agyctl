@@ -1113,6 +1113,12 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             capture_output=True, text=True, timeout=timeout,
         )
 
+    def test_help_does_not_queue(self):
+        """只看用法时马上返回：内存再紧也不排队（排队等久了，干活会话的缓存会失效）。"""
+        write_json(self.fake, {"level": 4, "r": 0.05, "load": 0.9, "out_mb": 900.0, "cap": 1, "cooldown": 0})
+        r = subprocess.run(["zsh", HEAVY_SH, "--help"], env=self._env(), capture_output=True, text=True, timeout=10)
+        self.assertEqual((r.returncode, r.stdout[:3]), (0, "用法："), r.stdout + r.stderr)
+
     def test_heavy_three_jobs_cap_two_fifo(self):
         log = os.path.join(self.home, "events.log")
         procs = []

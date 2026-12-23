@@ -109,6 +109,8 @@ if role_kind == "review":
         resp = "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n"
     elif mode == "evidence_only":
         resp = "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n- 无\\n\\n核验依据：\\n- a.py:1 已实现\\n- b.py:2 测试通过\\n"
+    elif mode == "checked":
+        resp = "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n- 无\\n核对过：两条标准都对到了代码；看了 a.png，深色图没看\\n"
     elif mode == "accept_verify_only":
         resp = "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n- 无\\n\\n验收核验：\\n- a.py:1 已实现\\n- b.py:2 测试通过\\n"
     elif mode == "empty_rework":
@@ -293,8 +295,9 @@ else:
         "<!-- BATCH: cl-1 -->\\n## 本批任务：CL1\\n做 CL1\\n<!-- END BATCH -->\\n"
         "<!-- BATCH: cl-2 -->\\n## 本批任务：CL2\\n做 CL2\\n<!-- END BATCH -->\\n"
     )
+print(json.dumps({{"type": "assistant", "message": {{"id": "msg-1"}}, "session_id": sid}}))
 print(json.dumps({{
-    "result": text, "session_id": sid,
+    "type": "result", "result": text, "session_id": sid,
     "usage": {{"input_tokens": 100, "output_tokens": 50}},
 }}, ensure_ascii=False))
 """
@@ -389,14 +392,15 @@ class FlowTest(unittest.TestCase):
         self._write_brief("b-pass")
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-pass"],
-            cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1"}),
+            cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "checked"}),
             capture_output=True, text=True, timeout=45,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         tail = _tail_section(r.stdout)
         self.assertLessEqual(len(tail), 20, "\n".join(tail))
         joined = "\n".join(tail)
-        self.assertIn("结果：通过（返工 0 轮）", joined)
+        self.assertIn("结果：通过（返工 0 轮）\n", joined)  # 「核对过」不算一条建议
+        self.assertIn("审核核对过：两条标准都对到了代码；看了 a.png，深色图没看", joined)
         self.assertIn("合计 token=1120", joined)
         self.assertIn("改了几个文件：1", joined)
         self.assertIn("Ran 3 tests", joined)
@@ -1461,7 +1465,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(after_n - before_n, 1)
 
     def test_worker_context_passed_and_disabled(self):
-        # 默认 400000 传递给 agy
+        # 默认 200000 传递给 agy
         self._write_brief("wc-def")
         r1 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "wc-def", "--no-review"],
@@ -1469,7 +1473,7 @@ class FlowTest(unittest.TestCase):
         )
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         c1 = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][-1]
-        self.assertEqual(c1["env"].get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "400000")
+        self.assertEqual(c1["env"].get("AGY_CLI_AUTO_COMPACT_OVERRIDE"), "200000")
 
         # 设成 0 时清除（即使外层环境变量里有也不传）
         self._write_brief("wc-off")
@@ -1905,6 +1909,43 @@ sys.exit(real.returncode)
                      mock.patch.object(watch, "POLL", 0.05):
                     rc = watch.wait_run(code, stream=buf, home=self.home, lang="en")
                 self.assertEqual(rc, want, buf.getvalue())
+
+    def test_wait_run_ignores_time_asleep(self):
+        """电脑睡着的时间不算没动静：醒来重新计时，醒着满 30 分钟照样提醒。"""
+        import unittest.mock as mock
+        import activity as act_mod
+
+        runs_dir = os.path.join(self.home, "runs")
+        os.makedirs(runs_dir, exist_ok=True)
+        proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        helpers.write_rec(self.home, "a120", {
+            "kind": "agy", "role": "lead", "batch": "lid", "pid": str(proc.pid), "agy_pid": str(proc.pid),
+            "state": self.state, "root": self.repo, "start": str(int(time.time())), "run": str(int(time.time())),
+        })
+        real_time = time.time
+        skew = [0.0]
+        ticks = [0]
+        woke = [0.0]
+
+        def _sleep(_sec):
+            ticks[0] += 1
+            skew[0] += 7200 if ticks[0] == 3 else 50  # 第三轮合盖两小时，其余每轮过 50 秒
+            if ticks[0] == 3:
+                woke[0] = real_time() + skew[0]
+
+        buf = io.StringIO()
+        with mock.patch.object(act_mod, "RUNS", runs_dir), \
+             mock.patch.object(act_mod, "IDLE", 1800), \
+             mock.patch.object(act_mod, "procs", return_value=[(7, 0.0, "node")]), \
+             mock.patch.object(act_mod, "command_pids", return_value=set()), \
+             mock.patch.object(watch, "POLL", 15), \
+             mock.patch.object(watch.time, "sleep", side_effect=_sleep), \
+             mock.patch.object(watch.time, "time", side_effect=lambda: real_time() + skew[0]):
+            rc = watch.wait_run("a120", stream=buf, home=self.home, lang="en")
+        self.assertEqual(rc, watch.CONFIRM, buf.getvalue())
+        self.assertGreaterEqual(real_time() + skew[0] - woke[0], 1800, "刚睡醒就提醒了")
 
     def test_new_code_exits_when_home_removed(self):
         gone_home = os.path.join(self.home, "deleted-home")

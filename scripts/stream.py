@@ -264,6 +264,29 @@ def _extract_event_text(obj):
     return "", False
 
 
+def _budget(rec):
+    """登记里写的单批用量上限，没有就是不限。"""
+    try:
+        with open(rec, encoding="utf-8", errors="replace") as f:
+            vals = [ln.split("=", 1)[1].strip() for ln in f if ln.startswith("budget=")]
+    except OSError:
+        return 0
+    return int(vals[-1]) if vals and vals[-1].isdigit() else 0
+
+
+def wrap_up(runs, code, used, budget):
+    """这一批用量过了上限：留话让它收尾，不强行停掉，免得没提交的改动白做。"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tell
+    append(os.path.join(runs, code + ".rec"), f"over_budget={used}")
+    tell.send_message(
+        code,
+        f"用量上限：这一批已经用了 {used // 10000} 万 token，上限是 {budget // 10000} 万。"
+        "把手上这一项做完、测试通过就提交，不要再开新的项；没做的写进汇报第 6 项，然后结束。",
+        who={}, source="agyctl", home=os.path.dirname(os.path.abspath(runs)),
+    )
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     out_json, runs, code = args[:3]
@@ -277,6 +300,8 @@ def main(argv=None):
     last_msg = ""
     last_todo = None
     beat, beat_at = os.path.join(runs, code + ".beat"), 0.0
+    used = {}  # 每一步的用量（不含缓存读），和记账一个口径
+    budget = _budget(rec)
     for raw in iter(sys.stdin.buffer.readline, b""):
         # 心跳：agy 还在吐东西（哪怕只是思考过程）就每 10 秒碰一下 runs/<编号>.beat，等它的脚本据此知道它没卡住
         if time.time() - beat_at >= 10:
@@ -301,6 +326,12 @@ def main(argv=None):
             elif kind == "step_update":
                 su = ev.get("step_update") or {}
                 stype = str(su.get("step_type") or "").lower()
+                tok = (su.get("usage") or {}).get("total_tokens")
+                if budget and isinstance(tok, (int, float)):
+                    used[su.get("step_index")] = int(tok)
+                    if sum(used.values()) > budget:
+                        wrap_up(runs, code, sum(used.values()), budget)
+                        budget = 0
                 if stype == "checkpoint" and su.get("state") == "DONE":
                     cidx = str(su.get("step_index"))
                     if cidx not in compact_steps:

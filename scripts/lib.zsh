@@ -51,7 +51,7 @@ resolve_state() {
     AGY_REVIEWER AGY_REVIEWER_MODEL AGY_REVIEWER_EFFORT AGY_REVIEW_FAST_MODEL
     AGY_WORKER AGY_WORKER_MODEL AGY_WORKER_EFFORT
     AGY_MODE AGY_HEAVY_MAX AGY_MAX_WORKERS
-    AGY_FIX_ROUNDS AGY_BOSS_CONTEXT AGY_WORKER_CONTEXT AGY_IDLE AGY_ASK_EFFORT AGY_LANG
+    AGY_FIX_ROUNDS AGY_BOSS_CONTEXT AGY_WORKER_CONTEXT AGY_WORKER_BUDGET AGY_IDLE AGY_ASK_EFFORT AGY_LANG
     AGY_MODEL AGY_EFFORT CODEX_MODEL CODEX_EFFORT AGY_CLAUDE_MODEL AGY_CLAUDE_EFFORT
   )
   local -A _pre_set=() _proj_set=()
@@ -66,7 +66,7 @@ resolve_state() {
     unset AGY_MODEL AGY_EFFORT CODEX_MODEL CODEX_EFFORT AGY_CLAUDE_MODEL AGY_CLAUDE_EFFORT
     unset AGY_BOSS AGY_BOSS_MODEL AGY_BOSS_EFFORT AGY_PLANNER AGY_PLANNER_MODEL AGY_PLANNER_EFFORT
     unset AGY_REVIEWER AGY_REVIEWER_MODEL AGY_REVIEWER_EFFORT AGY_REVIEW_FAST_MODEL AGY_WORKER AGY_WORKER_MODEL AGY_WORKER_EFFORT
-    unset AGY_MAX_WORKERS AGY_FIX_ROUNDS AGY_BOSS_CONTEXT AGY_WORKER_CONTEXT AGY_IDLE AGY_ASK_EFFORT
+    unset AGY_MAX_WORKERS AGY_FIX_ROUNDS AGY_BOSS_CONTEXT AGY_WORKER_CONTEXT AGY_WORKER_BUDGET AGY_IDLE AGY_ASK_EFFORT
     source "$STATE/config.zsh"
     for _k in "${_all_keys[@]}"; do
       if (( ${(P)+_k} )) && [[ -n ${(P)_k} ]]; then
@@ -130,6 +130,15 @@ new_code() {
 
 # 往 $CODE 的登记里追加一行 键=值（同一个键以最后一行为准）。
 rec() { print -r -- "$1=${2:-}" >> "$RUNS/$CODE.rec"; }
+
+# 记下 claude 报的缓存读和费用（别的工具没有），摘要里用的那句放进 use_note。
+rec_usage() {
+  use_note=""
+  [[ ${cache_read:-} == <-> ]] && rec cache_read "$cache_read"
+  [[ ${cost:-} == <->.<-> ]] || return 0
+  rec cost "$cost"
+  use_note="（缓存读 ${cache_read}，请求 ${calls} 次，约 \$${cost}）"
+}
 
 # 目录锁：拿不到就排队等，持有的进程不在了就清掉旧锁。$1 锁目录，$2 写给排队的人看的说明。
 take_lock() {

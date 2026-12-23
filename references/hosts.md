@@ -10,7 +10,7 @@
 
 ## 防睡眠
 
-脚本已自动处理：`agy-run.sh`、`plan.sh`、`review.sh`、`ask.sh` 及分身的运行进程启动时，有 `caffeinate` 就后台运行 `caffeinate -i -w <运行进程pid>`，进程结束自动退出；没有则跳过不报错。Claude 桌面版的 `request_keep_awake`（`until: session_idle`）变成可选。
+脚本已自动处理：`agy-run.sh`、`plan.sh`、`review.sh`、`ask.sh` 及分身的运行进程启动时，有 `caffeinate` 就后台运行 `caffeinate -i -w <运行进程pid>`，进程结束自动退出；没有则跳过不报错。合上笔记本盖子照样会睡眠，`caffeinate` 拦不住；睡着的时间不算没动静，醒来重新计时。Claude 桌面版的 `request_keep_awake`（`until: session_idle`）变成可选。
 
 ## 权限
 

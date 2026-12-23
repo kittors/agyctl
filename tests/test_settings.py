@@ -196,7 +196,7 @@ class SettingsUnitTest(unittest.TestCase):
         self.assertIn("solo-wait", {x["alias"] for x in r0["items"]})
         self.assertIn("mem-floor", {x["alias"] for x in r0["items"]})
         self.assertIn("cpu-floor", {x["alias"] for x in r0["items"]})
-        self.assertEqual(len(r0["items"]), 25)
+        self.assertEqual(len(r0["items"]), 26)
         import gate
         g_home = helpers.make_temp_dir("agy-gate-prio-")
         self.addCleanup(helpers.rmtree_safe, g_home)
@@ -568,20 +568,27 @@ class SettingsIntegrationTest(unittest.TestCase):
         # 显式指定 review-fast-model 优先
         rf3 = settings.resolve_review_fast(env={"AGY_REVIEW_FAST_MODEL": "gemini-4-hydrogen-medium"}, home=self.home)
         self.assertEqual((rf3["model"], rf3["effort"]), ("gemini-4-hydrogen-medium", "medium"))
-        # 非 agy 工具：用审核模型、强度降一档
+        # 非 agy 工具：沿用审核的模型和强度，不自己降档
         rf_cl = settings.resolve_review_fast(env={"AGY_REVIEWER": "claude", "AGY_REVIEWER_MODEL": "sonnet"}, home=self.home)
-        self.assertEqual((rf_cl["tool"], rf_cl["model"], rf_cl["effort"]), ("claude", "sonnet", "high"))
+        self.assertEqual((rf_cl["tool"], rf_cl["model"], rf_cl["effort"]), ("claude", "sonnet", "xhigh"))
         rf_cx = settings.resolve_review_fast(env={"AGY_REVIEWER": "codex", "AGY_REVIEWER_MODEL": "o3", "AGY_REVIEWER_EFFORT": "high"}, home=self.home)
-        self.assertEqual((rf_cx["tool"], rf_cx["model"], rf_cx["effort"]), ("codex", "o3", "medium"))
+        self.assertEqual((rf_cx["tool"], rf_cx["model"], rf_cx["effort"]), ("codex", "o3", "high"))
 
     def test_worker_context_default_and_validation(self):
-        self.assertEqual(settings.get_value("worker-context", env={}, home=self.home), "400000")
+        self.assertEqual(settings.get_value("worker-context", env={}, home=self.home), "200000")
         for good in ("0", "60000", "400000", "500000"):
             res = settings.validate("worker-context", good, home=self.home)
             self.assertTrue(res["ok"], f"{good}: {res}")
         for bad in ("-1", "500001", "600K", "abc"):
             res = settings.validate("worker-context", bad, home=self.home)
             self.assertFalse(res["ok"], f"{bad}: {res}")
+
+    def test_worker_budget_default_and_validation(self):
+        self.assertEqual(settings.get_value("worker-budget", env={}, home=self.home), "3000000")
+        for good in ("0", "800000", "9000000"):
+            self.assertTrue(settings.validate("worker-budget", good, home=self.home)["ok"], good)
+        for bad in ("-1", "3M", ""):
+            self.assertFalse(settings.validate("worker-budget", bad, home=self.home)["ok"], bad)
 
 
 if __name__ == "__main__":

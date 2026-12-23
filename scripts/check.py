@@ -117,7 +117,7 @@ EXCLUDED_SUFFIXES = (
 
 def _git(repo, *args):
     return subprocess.run(
-        ["git", "-C", repo, *args],
+        ["git", "-C", repo, "-c", "core.quotepath=false", *args],
         capture_output=True,
         text=True,
         errors="replace",
@@ -538,12 +538,13 @@ def run_check(repo, base="", out_diff="", parent_code="", runs_dir=""):
 
     status_p = _git(repo, "status", "--short")
     uncommitted = [x.rstrip("\n") for x in status_p.stdout.splitlines() if x.strip()] if status_p.returncode == 0 else []
-    ut_p = _git(repo, "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard")
+    ut_p = _git(repo, "ls-files", "--others", "--exclude-standard")
     untracked_files = [x.strip() for x in ut_p.stdout.splitlines() if x.strip()] if ut_p.returncode == 0 else []
 
     agy_branches = _find_owned_agy_branches(repo, parent_code=parent_code, runs_dir=runs_dir)
 
     used_wt_diff = False
+    diff_refs = [base_rev, "HEAD"] if base_rev else []
     if changed_files:
         kept_files = [f for f in changed_files if not is_excluded_diff_file(f)]
         excluded_files = [f for f in changed_files if is_excluded_diff_file(f)]
@@ -551,6 +552,7 @@ def run_check(repo, base="", out_diff="", parent_code="", runs_dir=""):
     elif wt_files or untracked_files:
         used_wt_diff = True
         wt_refs = ["HEAD"] if log_range else []
+        diff_refs = wt_refs
         if not diff_stat and wt_files:
             wsp = _git(repo, "diff", "--stat", *wt_refs)
             if wsp.returncode == 0:
@@ -610,6 +612,7 @@ def run_check(repo, base="", out_diff="", parent_code="", runs_dir=""):
         "review_triggers": tier_info["triggers"],
         "source_lines": tier_info["source_lines"],
         "diff_mode": diff_mode,
+        "diff_refs": diff_refs,
         "diff_from_worktree": used_wt_diff,
         "commits": commits,
         "authors": authors,

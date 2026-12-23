@@ -53,6 +53,35 @@ class StreamAndReportTest(unittest.TestCase):
         with open(self.out_md, encoding="utf-8") as f:
             return f.read()
 
+    def test_over_budget_asks_to_wrap_up_once(self):
+        """单批用量过了上限：留一次话让它收尾，不强停；同一步重复上报不重复算，没设上限就不管。"""
+        state = os.path.join(self.home, "state")
+        os.makedirs(state)
+        inbox = os.path.join(state, "b1.inbox.md")
+
+        def step(idx, tok):
+            return {"event": "step_update", "step_update": {
+                "step_index": idx, "state": "DONE", "step_type": "agent_response", "usage": {"total_tokens": tok}}}
+
+        events = [step(1, 60000), step(1, 60000), step(2, 30000), {"event": "result", "result": {"response": "好"}}]
+        fields = {"kind": "agy", "batch": "b1", "state": state, "pid": str(os.getpid()), "budget": "100000"}
+        helpers.write_rec(self.home, "a1", fields)
+        self._run_stream(events)
+        self.assertFalse(os.path.exists(inbox), "9 万没过 10 万的上限")
+
+        self._run_stream([step(1, 60000), step(2, 50000), step(3, 40000), events[-1]])
+        with open(inbox, encoding="utf-8") as f:
+            txt = f.read()
+        self.assertEqual(txt.count("用量上限："), 1)
+        self.assertIn("已经用了 11 万 token，上限是 10 万", txt)
+        with open(os.path.join(self.runs, "a1.rec"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("over_budget=110000"), 1)
+
+        os.remove(inbox)
+        helpers.write_rec(self.home, "a1", {k: v for k, v in fields.items() if k != "budget"})
+        self._run_stream([step(1, 9000000), events[-1]])
+        self.assertFalse(os.path.exists(inbox))
+
     def test_describe_strips_shell_and_records_targets(self):
         sys.path.insert(0, SCRIPTS)
         import stream as _stream  # noqa: E402

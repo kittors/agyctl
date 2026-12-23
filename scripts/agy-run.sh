@@ -122,7 +122,8 @@ FIX_ROUNDS=${AGY_FIX_ROUNDS:-2}
 FIX_TOTAL=${AGY_FIX_TOTAL:-4}
 [[ $FIX_TOTAL == <1-> ]] || FIX_TOTAL=4
 BOSS_CONTEXT=${AGY_BOSS_CONTEXT:-150000}
-WORKER_CONTEXT=${AGY_WORKER_CONTEXT:-400000}
+WORKER_CONTEXT=${AGY_WORKER_CONTEXT:-200000}
+WORKER_BUDGET=${AGY_WORKER_BUDGET:-3000000}
 TIMEOUT=${AGY_TIMEOUT:-0s}
 RULES=$STATE/rules.md
 [[ -s $RULES ]] || RULES=$SKILL/references/agy-rules.md
@@ -197,7 +198,7 @@ if [[ $ROLE == worker ]]; then
   rec pid $$
 else
   hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
-    CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT TITLE BASE_REV CLIENT BY VIA HOST PROJ
+    CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT WORKER_BUDGET TITLE BASE_REV CLIENT BY VIA HOST PROJ
 fi
 fi
 keep_awake "$$"
@@ -331,6 +332,7 @@ run_agy_once() {
   export AGY_CODE=$run_code AGY_GROUP=$GROUP AGY_ROLE=$ROLE AGY_STATE_DIR=$STATE AGY_BATCH=$run_batch AGY_ROOT=$ROOT
   export PATH=$SKILL/scripts/bin:$PATH
   print -r -- "run=$(date +%s)" >> "$RUNS/$run_code.rec"
+  [[ ${WORKER_BUDGET:-0} == <1-> ]] && print -r -- "budget=$WORKER_BUDGET" >> "$RUNS/$run_code.rec"
 
   local cur_prompt="$run_prompt"
   local cur_extra=("${extra_args[@]}")
@@ -465,6 +467,7 @@ PY
   subs=$(sed -n 's/^subagents=//p' "$RUNS/$run_code.rec" | tail -1)
   note=$warn
   [[ -n $subs ]] && note="${note:+$note；}用了 $subs 次自带子代理（规则不允许）"
+  grep -q '^over_budget=' "$RUNS/$run_code.rec" && note="${note:+$note；}用量过了单批上限 $WORKER_BUDGET，已叫它收尾"
   asked=0
   [[ -s $STATE/$run_batch.ask.md ]] && asked=1
   {
@@ -855,8 +858,9 @@ for match in img_re.finditer(out_text):
         break
 
 boss_items = []
+checked = ""  # 审核写的「核对过」：老板看它就知道哪些不用再看
 _SECTION_STOP_RE = re.compile(
-    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
+    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核对过|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
 )
 if rev_file and os.path.exists(rev_file):
     try:
@@ -864,6 +868,7 @@ if rev_file and os.path.exists(rev_file):
             rlines = f.read().splitlines()
     except OSError:
         rlines = []
+    checked = next((x.strip() for x in rlines if x.strip().startswith("核对过：")), "")[:200]
     in_boss = False
     for line in rlines:
         st = line.strip()
@@ -908,13 +913,15 @@ lines = [
 ]
 if boss_items and not (len(boss_items) == 1 and boss_items[0].lstrip("- ").strip() == "无"):
     lines.append("需要老板看：")
-    tail_reserve = 3 + (1 if shots else 0) + len(boss_hint.strip().splitlines())
+    tail_reserve = 3 + (1 if shots else 0) + (1 if checked else 0) + len(boss_hint.strip().splitlines())
     max_boss = max(1, 20 - len(lines) - tail_reserve)
     for item in boss_items[:max_boss]:
         lines.append(item if item.startswith("-") else f"- {item}")
 else:
     lines.append("需要老板看：无")
 
+if checked:
+    lines.append(f"审核{checked}")
 if shots:
     lines.append("截图：" + ", ".join(shots))
 lines.append(f"汇报：{out_path}")
@@ -1012,7 +1019,7 @@ _FIXED_HEADING_RE = re.compile(
     r"^(?:\*\*)?(?:做完了哪几项|做了什么|改动汇总|完成情况|完成清单|提交(?:信息)?|测试结果|验证结果|截图目录[^：:]*|截图里看到的明显问题|没做完或拿不准的地方[^：:]*|风险|汇报)(?:\*\*)?[：:]?\s*$"
 )
 _SECTION_STOP_RE = re.compile(
-    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
+    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核对过|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
 )
 verdict_map = {
     "pass": "通过",
@@ -1080,10 +1087,13 @@ def summarize(it):
         if len(shots) >= 3:
             break
     boss_items = []
+    checked = ""
     rf = it.get("rev_file") or ""
     if rf and os.path.exists(rf):
+        rlines = open(rf, encoding="utf-8", errors="replace").read().splitlines()
+        checked = next((x.strip() for x in rlines if x.strip().startswith("核对过：")), "")[:200]
         in_boss = False
-        for line in open(rf, encoding="utf-8", errors="replace").read().splitlines():
+        for line in rlines:
             st = line.strip()
             if not in_boss:
                 if re.match(r"^(?:\*\*)?需要老板看(?:\*\*)?[：:]?", st):
@@ -1111,7 +1121,7 @@ def summarize(it):
     return {
         "dur": dur, "tok": tok_label, "sug": sug, "changed": changed,
         "tests": tests_info, "change": user_change, "shots": shots,
-        "boss": boss_items, "out": out_path, "rf": rf, "label": res_label,
+        "boss": boss_items, "checked": checked, "out": out_path, "rf": rf, "label": res_label,
     }
 
 head_word = f"中途停在 {stopped_at}" if stopped_at else f"全部完成（{len(items)} 批）"
@@ -1142,6 +1152,8 @@ if items:
             lines.append(bi_txt if bi_txt.startswith("-") else f"- {bi_txt}")
     else:
         lines.append("需要老板看：无")
+    if info["checked"]:
+        lines.append(f"审核{info['checked']}")
     if info["shots"]:
         lines.append("截图：" + ", ".join(info["shots"]))
     lines.append(f"汇报：{info['out']}")

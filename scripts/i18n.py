@@ -275,6 +275,7 @@ MESSAGES = {
     "set.label.fix-rounds": ("Auto rework", "不通过自动返工"),
     "set.label.boss-context": ("Context alert", "老板上下文提醒"),
     "set.label.worker-context": ("Worker context cap", "干活上下文封顶"),
+    "set.label.worker-budget": ("Batch token limit", "单批用量上限"),
     "set.label.idle": ("Idle alert", "没动静多久提醒"),
     "set.label.agy-model": ("agy model", "agy 模型"),
     "set.label.agy-effort": ("agy effort", "agy 推理强度"),
@@ -291,7 +292,7 @@ MESSAGES = {
     "set.desc.reviewer": ("Reviewer tool (boss|agy|codex|claude)", "审核由老板自己做，还是交给 agy/codex/claude"),
     "set.desc.reviewer-model": ("Model for reviewer role", "审核角色使用的模型"),
     "set.desc.reviewer-effort": ("Reasoning effort for reviewer role", "审核角色的推理强度"),
-    "set.desc.review-fast-model": ("Model for fast review (auto = worker family high)", "快审使用的模型（auto＝干活同系列 high；其他工具用审核模型降一档）"),
+    "set.desc.review-fast-model": ("Model for fast review (auto = worker family high)", "快审使用的模型（auto＝干活同系列 high；其他工具沿用审核的模型和强度）"),
     "set.desc.worker": ("Worker tool (agy)", "干活使用的工具（目前仅支持 agy）"),
     "set.desc.worker-model": ("Model for worker role and its forks", "干活和它的分身使用的模型"),
     "set.desc.worker-effort": ("Reasoning effort for worker role", "干活角色的推理强度"),
@@ -328,6 +329,10 @@ MESSAGES = {
     "set.desc.worker-context": (
         f"Auto-compact worker context at tokens (0 = unlimited, max {settings.WORKER_CONTEXT_MAX})",
         f"干活会话自动压缩阈值 token（0＝不限，agy 模型上限 {settings.WORKER_CONTEXT_MAX}）",
+    ),
+    "set.desc.worker-budget": (
+        "Tell a batch to wrap up once it has used this many tokens (0 = unlimited)",
+        "一批用到多少 token 就叫它收尾、提交、写清没做的（0＝不限）",
     ),
     "set.desc.idle": ("Minutes idle before asking (> 0)", "连续多久没动静就提醒确认"),
     "set.desc.agy-model": ("Model for agy and its forks", "agy 和它的分身用的模型"),
@@ -383,6 +388,10 @@ MESSAGES = {
         f"Worker context cap in tokens (0 = unlimited, max {settings.WORKER_CONTEXT_MAX})",
         f"干活上下文封顶 token（0＝不限，最大 {settings.WORKER_CONTEXT_MAX}）",
     ),
+    "set.desc_cli.worker-budget": (
+        "Tokens a batch may use before it is told to wrap up (0 = unlimited)",
+        "单批用量上限 token，到了就叫它收尾（0＝不限）",
+    ),
     "set.desc_cli.idle": ("Idle alert minutes (> 0)", "没动静提醒分钟数（大于 0）"),
     "set.desc_cli.agy-model": ("agy model (shared with forks)", "agy 和分身共用的模型"),
     "set.desc_cli.agy-effort": ("agy reasoning effort", "agy 推理强度"),
@@ -409,6 +418,7 @@ MESSAGES = {
     "set.opt.boss_ctx_0": ("Disable reminder", "关闭提醒"),
     "set.opt.worker_ctx_0": ("Unlimited", "不限"),
     "set.ctx_cap": ("compact at {val} tokens", "到 {val} token 压缩"),
+    "set.budget_cap": ("wrap up at {val} tokens", "到 {val} token 收尾"),
     "set.overridden.project": ("set in project", "项目里另外设了"),
     "set.overridden.env": ("set in env", "环境变量另外设了"),
     "set.overridden.project_note": (
@@ -584,6 +594,7 @@ MESSAGES = {
     "tui.detail.no_steps": ("No steps yet.", "还没有步骤。"),
     "tui.detail.no_output": ("No output yet.", "还没有输出。"),
     "tui.detail.tok_unit": ("{tok} tokens", "{tok} token"),
+    "tui.detail.tok_cost": ("{tok} tokens · ~${cost}", "{tok} token · 约 ${cost}"),
     "tui.detail.ask_banner": ("Waiting for answer: {path}", "等人回答：{path}"),
     "tui.detail.inbox_banner": ("Unread note: {path}", "有未读插话：{path}"),
     "tui.menu.title": ("Actions for {code}", "{code} 操作"),
@@ -720,6 +731,10 @@ MESSAGES = {
     "cli.status.detail_model": (
         "Model: {model} / {effort} · session {conv}",
         "模型：{model} / {effort} · 会话 {conv}",
+    ),
+    "cli.status.detail_usage": (
+        "Usage: {tok} tokens · cache read {cache} · about ${cost}",
+        "用量：{tok} token · 缓存读 {cache} · 约 ${cost}",
     ),
     "cli.status.detail_steps": ("Recent steps:", "最近几步："),
     "cli.status.detail_forks": ("Forks:", "分身："),

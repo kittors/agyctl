@@ -46,7 +46,7 @@ SETTINGS_ROLES = ("boss", "planner", "reviewer", "worker")
 SETTINGS_ROLE_COLS = ("tool", "model", "effort")
 SETTINGS_GROUPS = (
     ("set.group.concurrency", ("mode", "heavy", "workers", "solo-wait", "mem-floor", "cpu-floor")),
-    ("set.group.flow", ("fix-rounds", "boss-context", "idle", "review-fast-model", "worker-context", "ask-effort")),
+    ("set.group.flow", ("fix-rounds", "boss-context", "idle", "review-fast-model", "worker-context", "worker-budget", "ask-effort")),
     ("set.group.ui", ("lang",)),
 )
 
@@ -2541,6 +2541,10 @@ def _format_setting_value(item, footer, lang, settings_data=None):
         if str(val).strip() == "0":
             return _tr("set.opt.worker_ctx_0", lang)
         return _tr("set.ctx_cap", lang, val=_fmt_tokens(val, lang))
+    if alias == "worker-budget":
+        if str(val).strip() == "0":
+            return _tr("set.opt.worker_ctx_0", lang)
+        return _tr("set.budget_cap", lang, val=_fmt_tokens(val, lang))
     if alias == "idle":
         return _tr("set.minutes", lang, val=val)
     return val
@@ -2590,6 +2594,7 @@ def _build_option_entries(item, options, lang):
         "fix-rounds": {"0": _tr("set.opt.fix_rounds_0", lang)},
         "boss-context": {"0": _tr("set.opt.boss_ctx_0", lang)},
         "worker-context": {"0": _tr("set.opt.worker_ctx_0", lang)},
+        "worker-budget": {"0": _tr("set.opt.worker_ctx_0", lang)},
     }
     label_map = {
         "lang": {
@@ -2622,6 +2627,9 @@ def _build_option_entries(item, options, lang):
         elif alias == "worker-context":
             lbl = _tr("set.opt.worker_ctx_0", lang) if opt == "0" else _tr("set.ctx_cap", lang, val=_fmt_tokens(opt, lang))
             hint = desc_map.get(alias, {}).get(opt, "")
+        elif alias == "worker-budget":
+            lbl = _tr("set.opt.worker_ctx_0", lang) if opt == "0" else _tr("set.budget_cap", lang, val=_fmt_tokens(opt, lang))
+            hint = desc_map.get(alias, {}).get(opt, "")
         else:
             lbl = label_map.get(alias, {}).get(opt, opt)
             hint = desc_map.get(alias, {}).get(opt, "")
@@ -2630,7 +2638,7 @@ def _build_option_entries(item, options, lang):
     is_custom_like = (
         alias in (
             "agy-model", "codex-model", "claude-model", "agy-effort", "codex-effort",
-            "boss-context", "worker-context", "solo-wait", "mem-floor", "cpu-floor",
+            "boss-context", "worker-context", "worker-budget", "solo-wait", "mem-floor", "cpu-floor",
         )
         or is_role_me
     )
@@ -4477,7 +4485,8 @@ def _render_detail(state, ov, screen, h, w, ox, cw, lang):
         else:
             w_txt, w_st = _tr("st.done", lang), "done"
         dur_txt = _run_dur_text(r, now, lang)
-        tok_txt = _tr("tui.detail.tok_unit", lang, tok=_fmt_tokens(r.get("tokens"), lang))
+        tok_txt = _tr("tui.detail.tok_cost" if r.get("cost") else "tui.detail.tok_unit", lang,
+                      tok=_fmt_tokens(r.get("tokens"), lang), cost=r.get("cost"))
         end_t = _num(r.get("end")) or _num(r.get("last"))
         end_txt = _tr("common.ended_at", lang, when=i18n.rel_time_full(end_t, now, lang)) if end_t else ""
         parts = [(w_txt, w_st), (dur_txt, "normal"), (tok_txt, "normal")]

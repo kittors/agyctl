@@ -1023,6 +1023,11 @@ def format_detail(r, runs, now=None, sessions=None, who=None, lang=None, max_w=N
         "cli.status.detail_model", cur_lang,
         model=r.get("model", "?"), effort=r.get("effort", "?"), conv=r.get("conv") or "?",
     ))
+    if r.get("cost"):
+        lines.append(i18n.t(
+            "cli.status.detail_usage", cur_lang, tok=i18n.tokens_fmt(r.get("tokens"), cur_lang),
+            cache=i18n.tokens_fmt(r.get("cache_read"), cur_lang), cost=r["cost"],
+        ))
     ss = steps(r["code"])[-6:]
     if ss:
         lines.append(i18n.t("cli.status.detail_steps", cur_lang))

@@ -42,6 +42,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 - **Rework that ends.** The worker gets two rounds to apply the review. If that isn't enough, the planner looks for the cause again and the work is redone a different way. Anything still broken goes on a leftover list, and the next task starts.
 - **Parallel forks.** A worker can split a large task between several forks, each in its own git worktree, and merge the results.
 - **One queue for heavy jobs.** Builds and tests from every task go through a machine-wide queue that checks memory and CPU headroom first.
+- **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens, and a batch that passes 3M is told to wrap up. Token use is logged for every run.
 - **Detached runs.** Closing the session doesn't stop a task. Runs resume after a network drop, and new ones wait until a rate limit resets.
 - **Read-only questions.** `/agy ask` sends a question about code or logs to a cheaper model and returns a short answer.
 
@@ -79,7 +80,7 @@ The planner and reviewer can also run on `codex` or `claude`, or be handled by t
 1. **Brief.** The boss writes down the goal, the scope and the acceptance criteria.
 2. **Work.** The worker codes, tests and commits locally. `git push` is blocked while it runs.
 3. **Check.** A script lists facts such as uncommitted files, deleted assertions and newly skipped tests.
-4. **Review.** Changes of up to 200 source lines that don't touch the UI, CI, permissions or data get a quick review with a lighter model. Everything else gets a full one.
+4. **Review.** Changes of up to 200 source lines that don't touch the UI, CI, permissions or data get a quick review, with a lighter model when the reviewer is `agy`. Everything else gets a full one.
 5. **Verdict.** The result is a pass, rework, or a question for the boss. Rework goes straight back to the worker, up to four rounds per task.
 
 ## Requirements
@@ -88,7 +89,7 @@ The planner and reviewer can also run on `codex` or `claude`, or be handled by t
 - git, and Python 3.9 or newer (standard library only, nothing to `pip install`)
 - [Antigravity CLI](https://antigravity.google/docs/cli-overview) (`agy`), signed in
 - Claude Code, Codex or Antigravity as the boss
-- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review
+- Optional: `codex` or `claude` on your `PATH`, if you want them to plan or review. `claude` needs to support `--safe-mode` (tested with 2.1.332)
 
 ## Install
 
@@ -181,9 +182,10 @@ These are the ones you're most likely to change:
 | `mode` | `balanced` | How much of the machine tasks may use: `gentle`, `balanced` or `extreme` |
 | `workers` | `auto` | How many forks a task may have at once |
 | `fix-rounds` | `2` | Rework rounds before trying a different approach; `0` turns automatic rework off |
+| `worker-budget` | `3000000` | Tokens a batch may use before it is told to wrap up; `0` means no limit |
 | `lang` | `auto` | Interface language: `en`, `zh` or the system language |
 
-To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) covers all 25 settings.
+To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) covers all 26 settings.
 
 ## Files
 

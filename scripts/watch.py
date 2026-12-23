@@ -255,6 +255,7 @@ def wait_run(code, again=False, stream=None, err_stream=None, home=None, lang="e
     start = time.time()
     moved = start  # 进程最后一次有动静（CPU、进程增减、网络）的时间
     prev, prev_at = None, start
+    tick = start  # 上一轮的时刻，用来认出电脑刚睡醒
     last_net = None
     net_at = 0.0
     net_note = "not checked (quiet period still short)"
@@ -286,6 +287,9 @@ def wait_run(code, again=False, stream=None, err_stream=None, home=None, lang="e
                 continue
             return finished(code, rp, out, pos, stream=stream, lang=cur_lang)
         now = time.time()
+        if now - tick > max(60.0, POLL * 3):
+            moved = now  # 两轮隔这么久是电脑睡着了：睡着的时间不算没动静，醒来重新计时
+        tick = now
         runs = activity.load_runs()
         workers = activity.live_workers(r, runs)
         is_agy = _is_agy(r)

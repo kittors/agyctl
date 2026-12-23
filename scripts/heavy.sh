@@ -8,12 +8,14 @@
 set -u
 SKILL=${0:A:h:h}
 source "$SKILL/scripts/lib.zsh"
+USAGE="用法：agy-heavy [--solo] <命令> [参数…]  按本机余量排队放行，能并行就并行；--solo 表示独占全机。退出码是命令自己的。"
+[[ ${1:-} == (-h|--help) ]] && { print -r -- "$USAGE"; exit 0; }  # 只看用法不排队
 integer use_solo=0
 if [[ ${1:-} == --solo ]]; then
   use_solo=1
   shift
 fi
-(( $# )) || { print "用法：heavy.sh [--solo] <命令> [参数…]"; exit 2; }
+(( $# )) || { print -r -- "$USAGE"; exit 2; }
 
 paged() { vm_stat | awk '/^(Pageouts|Swapouts):/ {gsub(/\./, "", $2); s += $2} END {print s + 0}'; }
 # 返回 0 表示内存紧；$1 是已经等了几轮（每轮 30 秒）

@@ -236,8 +236,8 @@ def _diff_design_rows(grid, rows, ox=OX):
 class DesignAlignmentTest(unittest.TestCase):
     def test_roles_settings_and_detail_zero_diff(self):
         design_mod = _load_design_module()
-        # 1. settings.txt（120x28）：流程组新增 review-fast-model / worker-context 两项后共 24 项，
-        # 按原 22 项基准在 120x30 下校验原行逐格 0 diff，并单独校验新增两行
+        # 1. settings.txt（120x28）：流程组后来新增的几项先过滤掉，
+        # 按原 22 项基准校验原行逐格 0 diff，并单独校验新增的行
         raw_settings_rows = design_mod.parse(os.path.join(ROLES_DRAFT_DIR, "settings.txt"))
         self.assertEqual(len(raw_settings_rows), 28)
 
@@ -256,26 +256,28 @@ class DesignAlignmentTest(unittest.TestCase):
         }, home=tmp_home)
         sd = settings.resolve_all(env={}, home=tmp_home, cwd=tmp_home)
         sd["boss_last"] = status.read_boss_last(tmp_home)
-        # 含新增 review-fast-model / worker-context / ask-effort 时共 25 项，渲染无越界且全部显示
+        # 全部 26 项都在时，渲染无越界且全部显示
         st_full = tui.new_state(
             runs_data={"runs": [], "groups": [], "sessions": {}, "footer": {}},
             settings_data=sd,
             now=_at("15:30:00"),
             width=120,
-            height=31,
+            height=32,
             lang="zh",
             initial_tab="settings",
         )
-        g_full = tui.StyledGrid(31, 120)
+        g_full = tui.StyledGrid(32, 120)
         tui.render(st_full, g_full)
         full_txt = g_full.text()
         self.assertIn("快审模型", full_txt)
         self.assertIn("gemini-helium-high", full_txt)
         self.assertIn("干活上下文封顶", full_txt)
-        self.assertIn("到 40 万 token 压缩", full_txt)
+        self.assertIn("到 20 万 token 压缩", full_txt)
+        self.assertIn("单批用量上限", full_txt)
+        self.assertIn("到 300 万 token 收尾", full_txt)
         self.assertIn("查询推理强度", full_txt)
-        # 过滤掉新增 3 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
-        new_aliases = {"review-fast-model", "worker-context", "ask-effort"}
+        # 过滤掉新增 4 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
+        new_aliases = {"review-fast-model", "worker-context", "worker-budget", "ask-effort"}
         sd_22 = dict(sd)
         sd_22["items"] = [it for it in sd["items"] if it.get("alias") not in new_aliases]
         st_set = tui.new_state(

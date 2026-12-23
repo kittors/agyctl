@@ -181,17 +181,13 @@ PY
 dirty_repo=0
 tok=""
 conv=""
+cache_read=""
+cost=""
+calls=""
 PLAN_FILE="$STATE/$N.plan.md"
 
 if [[ $PLANNER == claude ]]; then
-  RAW_TMP="$STATE/.$N.claude-out.tmp.$$"
-  READONLY_ALLOWED=(Read Grep Glob WebSearch WebFetch)
-  READONLY_DENIED=(Edit Write NotebookEdit Bash)
-  CLAUDE_CLEAN_EXEC=(python3 -I -c $'import os, sys\nfor k in list(os.environ):\n    if k.startswith(("CLAUDE_CODE_", "CLAUDE_AGENT_SDK_")) or k == "CLAUDE_EFFORT":\n        if not any(t in k.upper() for t in ("TOKEN", "KEY", "AUTH", "CRED")):\n            os.environ.pop(k, None)\nos.execvp(sys.argv[1], sys.argv[1:])')
-  CLAUDE_ARGS=(-p --permission-mode default)
-  [[ -n $MODEL ]] && CLAUDE_ARGS+=(--model "$MODEL")
-  [[ -n $EFFORT ]] && CLAUDE_ARGS+=(--effort "$EFFORT")
-  CLAUDE_ARGS+=(--output-format json)
+  CLAUDE_ARGS=(--out "$PLAN_FILE" --log "$LOG" --model "$MODEL" --effort "$EFFORT" --web)
   if (( IS_RESUME )); then
     print -r -- "resume $(date '+%F %T') code=$CODE planner=claude model=$MODEL effort=$EFFORT session=$SID" >> "$LOG"
     print -r -- "session id: $SID" >> "$LOG"
@@ -201,56 +197,9 @@ if [[ $PLANNER == claude ]]; then
     print -r -- "session id: $NEW_SID" >> "$LOG"
     CLAUDE_ARGS+=(--session-id "$NEW_SID")
   fi
-  CLAUDE_ARGS+=(--allowedTools "${READONLY_ALLOWED[@]}" --disallowedTools "${READONLY_DENIED[@]}")
-  printf '%s' "$PROMPT" | "${CLAUDE_CLEAN_EXEC[@]}" claude "${CLAUDE_ARGS[@]}" > "$RAW_TMP" 2>> "$LOG"
+  parsed=$(printf '%s' "$PROMPT" | python3 -I "$SKILL/scripts/claude_ro.py" "${CLAUDE_ARGS[@]}")
   rc=$?
-  conv=${SID:-$NEW_SID}
-  if (( rc == 0 )); then
-    parsed=$(python3 -I - "$RAW_TMP" "$PLAN_FILE" "$conv" "$LOG" <<'PY'
-import json, os, sys
-
-raw_path, plan_path, expected_sid, log_path = sys.argv[1:5]
-with open(raw_path, encoding="utf-8", errors="replace") as f:
-    raw = f.read()
-
-tok = "?"
-sid = expected_sid
-text = raw
-try:
-    obj = json.loads(raw)
-except ValueError:
-    obj = None
-
-if isinstance(obj, dict):
-    if isinstance(obj.get("result"), str):
-        text = obj["result"]
-    actual_sid = obj.get("session_id")
-    if isinstance(actual_sid, str) and actual_sid.strip():
-        sid = actual_sid.strip()
-        if expected_sid and sid != expected_sid:
-            with open(log_path, "a", encoding="utf-8") as lf:
-                lf.write(f"session id mismatch: expected={expected_sid} actual={sid}\n")
-                lf.write(f"session id: {sid}\n")
-    usage = obj.get("usage")
-    if isinstance(usage, dict):
-        keys = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-        nums = [usage.get(k) for k in keys if isinstance(usage.get(k), (int, float)) and not isinstance(usage.get(k), bool)]
-        if nums:
-            tok = str(int(sum(nums)))
-
-tmp_plan = plan_path + f".tmp.{os.getpid()}"
-with open(tmp_plan, "w", encoding="utf-8") as f:
-    f.write(text)
-os.replace(tmp_plan, plan_path)
-print(f"{tok}\t{sid}")
-PY
-)
-    tok=${parsed%%$'\t'*}
-    conv=${parsed#*$'\t'}
-  else
-    [[ -s $RAW_TMP ]] && tail -n 20 "$RAW_TMP" >> "$LOG"
-  fi
-  rm -f "$RAW_TMP"
+  IFS=$'\t' read -r tok conv cache_read cost calls <<< "$parsed"
 
 elif [[ $PLANNER == agy ]]; then
   RAW_JSON="$STATE/.$N.agy-plan.json.tmp.$$"
@@ -334,10 +283,11 @@ fi
 
 print -r -- "end $(date '+%F %T') exit=$rc" >> "$LOG"
 rec end "$(date +%s)"; rec rc "$rc"; rec tokens "${tok:-?}"
+rec_usage
 [[ -n $conv ]] && rec conv "$conv"
-ledger "$PLANNER" "$N" "$rc" "${tok:-?}" "$CODE${SID:+ 续接}${${dirty_repo:#0}:+ 仓库被改}"
+ledger "$PLANNER" "$N" "$rc" "${tok:-?}" "$CODE${SID:+ 续接}${${dirty_repo:#0}:+ 仓库被改}$use_note"
 
-python3 -I - "$PLANNER" "$N" "$CODE" "$rc" "${SID:-}" "${tok:-?}" "$STATE" "$PLAN_FILE" "$LOG" "$dirty_repo" <<'PY'
+python3 -I - "$PLANNER" "$N" "$CODE" "$rc" "${SID:-}" "${tok:-?}$use_note" "$STATE" "$PLAN_FILE" "$LOG" "$dirty_repo" <<'PY'
 import os, re, sys
 
 planner, name, code, rc_s, sid, tok, state, plan_path, log_path, dirty_s = sys.argv[1:11]

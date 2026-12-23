@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""拼审核提示词：规则、批次说明、汇报、静态检查、改动清单和主要源码 diff、截图路径。
+
+审核每多翻一次文件，就要把前面的内容再付一遍，所以把该看的一次给够：
+源码 diff 直接附上，小改动给全，大文件只附开头；测试、文档、生成物只列名。
+清单里标出每个文件在完整 diff 里的行段，要细看就按行段读。
+用法见 review.sh。"""
+import argparse
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check  # noqa: E402
+import rework  # noqa: E402
+
+DIFF_TOTAL = 90000  # 附上的源码 diff 总字符数，约 2.7 万 token
+FILE_MIN = 1500  # 每个文件至少附这么多才有意义，文件太多时排在后面的只列名
+LOW_VALUE_MAX = 3000  # 样式、文案、配置单个文件最多附这么多
+LIST_MAX = 60  # 清单每类最多列几个文件
+SHOTS_MAX = 30
+LOW_VALUE_RE = re.compile(
+    r"\.(?:css|scss|sass|less|json|ya?ml|toml|xml|plist|strings|po|html?)$|(?:^|/)(?:locales?|i18n|lang)/", re.IGNORECASE
+)
+COMMON_NAMES = {"index.ts", "index.tsx", "index.js", "main.go", "main.ts", "main.py", "mod.rs", "__init__.py", "types.ts"}
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
+IMG_RE = re.compile(r"[^\s`'\"()\[\],;<>]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
+
+
+def read_limited(path, limit):
+    if not path or not os.path.exists(path):
+        return "（文件不存在）"
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            txt = f.read()
+    except OSError:
+        return "（读取失败）"
+    if len(txt) > limit:
+        return txt[:limit] + f"\n...（已截断，完整内容见 {path}）"
+    return txt.strip() or "（为空）"
+
+
+def split_diff(text):
+    """按文件切开 git diff；start、end 是它在整份 diff 里的起止行（从 1 数，和读文件工具的行号一致）。"""
+    out, cur = [], None
+    for n, line in enumerate(text.split("\n"), 1):
+        if line.startswith("diff --git "):
+            cur = {"path": line.rsplit(" b/", 1)[-1], "start": n, "end": n, "lines": [], "add": 0, "del": 0, "hunk": False}
+            out.append(cur)
+        if cur is None:
+            continue
+        cur["lines"].append(line)
+        if line:
+            cur["end"] = n
+        if line.startswith("@@"):
+            cur["hunk"] = True
+        elif cur["hunk"] and line[:1] in ("+", "-"):
+            cur["add" if line[0] == "+" else "del"] += 1
+    return out
+
+
+def kind_of(path, repo):
+    if check.is_excluded_diff_file(path) or check.is_generated_file(path, repo=repo):
+        return "锁文件、图片和生成物"
+    if check.is_test_file(path):
+        return "测试"
+    if check.is_doc_file(path):
+        return "文档"
+    return "源码"
+
+
+def allot(sizes, total):
+    """把总额度分给每个文件：小的给全，大的压到同一条线。"""
+    out, left = {}, total
+    order = sorted(sizes, key=lambda k: sizes[k])
+    for n, k in enumerate(order):
+        out[k] = min(sizes[k], left // (len(order) - n))
+        left -= out[k]
+    return out
+
+
+def pick_source(files, hints, total=DIFF_TOTAL):
+    """挑要附上的源码：说明和汇报点名的在前，逻辑代码在样式和配置前，其余按改动多少排。
+    返回 [(文件, 附上的文本, 没附的行数)]。"""
+    def rank(f):
+        base = os.path.basename(f["path"])
+        named = f["path"] in hints or (base in hints and base.lower() not in COMMON_NAMES)
+        return (0 if named else 2) + (1 if LOW_VALUE_RE.search(f["path"]) else 0), -(f["add"] + f["del"])
+
+    chosen = sorted(files, key=rank)[: max(1, total // FILE_MIN)]
+    text = {f["path"]: "\n".join(f["lines"]).rstrip("\n") for f in chosen}
+    room = allot({p: min(len(t), LOW_VALUE_MAX) if LOW_VALUE_RE.search(p) else len(t) for p, t in text.items()}, total)
+    out = []
+    for f in chosen:
+        body, cap = text[f["path"]], room[f["path"]]
+        if len(body) > cap:
+            body = body[:cap].rsplit("\n", 1)[0]
+        out.append((f, body, text[f["path"]].count("\n") - body.count("\n")))
+    return out
+
+
+def changes_block(repo, refs, full_path, hints, total=DIFF_TOTAL):
+    """改动清单加主要源码 diff。refs 是 git diff 的比较对象；拿不到 diff 时返回空串。"""
+    base = ("-c", "core.quotepath=false", "diff", "-U3", "-D")
+    p = check._git(repo, *base, *refs)
+    if p.returncode != 0 or not p.stdout.strip():
+        return ""
+    try:
+        with open(full_path, encoding="utf-8", errors="replace") as f:
+            full = f.read()
+    except OSError:
+        full = ""
+    where = {x["path"]: (x["start"], x["end"]) for x in split_diff(full)}
+    groups = {}
+    for f in split_diff(p.stdout):
+        groups.setdefault(kind_of(f["path"], repo), []).append(f)
+    src = pick_source(groups.get("源码", []), hints, total)
+    rest = {f["path"]: left for f, _, left in src}
+
+    lines = [f"## 改动清单（完整 diff：{full_path}，行段指它在这个文件里的位置）"]
+    head = full.split("diff --git ", 1)[0].strip()
+    if head:
+        lines.append(head)  # 改动还没提交时，完整 diff 开头列着未跟踪文件
+    for kind in ("源码", "测试", "文档", "锁文件、图片和生成物"):
+        fs = groups.get(kind)
+        if not fs:
+            continue
+        note = "，下面附了 diff，没附全的标了行段" if kind == "源码" else "，没附 diff"
+        lines.append(f"{kind} {len(fs)} 个{note}：")
+        for f in sorted(fs, key=lambda x: -(x["add"] + x["del"]))[:LIST_MAX]:
+            row = f"- {f['path']} +{f['add']} -{f['del']}"
+            seg = where.get(f["path"])
+            if seg and rest.get(f["path"]) != 0:
+                row += "，附了一部分" if f["path"] in rest else ("，没附" if kind == "源码" else "")
+                row += f"，第 {seg[0]}–{seg[1]} 行"
+            lines.append(row)
+        if len(fs) > LIST_MAX:
+            lines.append(f"- 另有 {len(fs) - LIST_MAX} 个，见完整 diff")
+    lines.append("\n## 主要源码 diff")
+    for f, body, left in src:
+        lines.append(body + (f"\n…（这个文件还有 {left} 行没附）" if left else ""))
+    return "\n".join(lines)
+
+
+def strip_stat(report):
+    """静态检查里的改动文件清单和上面的改动清单重复，去掉。"""
+    out, skip = [], False
+    for ln in report.splitlines():
+        if ln.startswith("改动文件清单："):
+            skip = True
+            continue
+        if skip and ln.startswith("  "):
+            continue
+        skip = False
+        out.append(ln)
+    return "\n".join(out)
+
+
+def find_shots(root, state, batch, texts):
+    shots, seen = [], set()
+
+    def add(p):
+        real = os.path.normpath(p if os.path.isabs(p) else os.path.join(root, p))
+        if real not in seen and real.lower().endswith(IMG_EXT) and os.path.isfile(real):
+            seen.add(real)
+            shots.append(real)
+
+    for txt in texts:
+        for m in IMG_RE.finditer(txt):
+            add(m.group(0))
+    for dname in (batch, f"{batch}-shots", "shots"):
+        for cur, _, files in os.walk(os.path.join(state, dname)):
+            for fn in sorted(files):
+                add(os.path.join(cur, fn))
+            if len(shots) >= SHOTS_MAX:
+                break
+    return shots[:SHOTS_MAX]
+
+
+def ui_checklist(skill):
+    """界面八问只在有截图时附上，免得审核去别处找这份清单。"""
+    try:
+        with open(os.path.join(skill, "references", "review.md"), encoding="utf-8") as f:
+            return "## 界面八问" + f.read().split("## 界面八问", 1)[1].rstrip()
+    except (OSError, IndexError):
+        return ""
+
+
+def build(a):
+    brief, report = read_limited(a.brief, 20000), read_limited(a.out, 20000)
+    parts = [read_limited(os.path.join(a.skill, "references", "review-rules.md"), 12000)]
+    parts.append(f"\n---\n## 审核档位\n{a.tier}（{a.tier_reason}）")
+    if a.rereview:
+        prev_must = "\n".join(rework.must_fix(a.prev_review)) or "（见上一轮审核文件）"
+        parts.append(
+            "\n---\n## 返工后的复审（重要）\n"
+            "本次只看两件事：\n"
+            "1. 上一轮「必须改」的改好了没有；没改好的，先查清上次的改法为什么没起作用，再给一种不同的改法；\n"
+            "2. 新改动有没有弄坏别的。\n"
+            "下面的 diff 已从上一轮审核时的提交算起，不要从头再审一遍。\n\n"
+            "### 上一轮必须改\n" + prev_must
+        )
+    parts.append(f"\n---\n## 批次说明\n路径：{a.brief}\n\n{brief}")
+    parts.append(f"\n---\n## 干活汇报\n路径：{a.out}\n\n{report}")
+    parts.append("\n---\n## 静态检查（check.py）\n" + strip_stat(read_limited(a.check, 12000)))
+    changes = changes_block(a.root, a.refs.split(), a.diff, brief + "\n" + report)
+    if not changes:
+        changes = f"## 代码 diff\n路径：{a.diff}\n\n" + read_limited(a.diff, 36000)
+    parts.append("\n---\n" + changes)
+    shots = find_shots(a.root, a.state, a.batch, (brief, report))
+    parts.append("\n---\n## 截图路径\n" + ("\n".join(f"- {p}" for p in shots) if shots else "无"))
+    if shots:
+        parts.append("\n" + ui_checklist(a.skill))
+    if a.reviewer == "claude":
+        parts.append("\n只能读文件和查资料，不能运行命令。")
+    elif a.reviewer == "agy":
+        parts.append("\n严格只读：不要修改、创建或删除任何文件，不要运行会改动仓库的命令。")
+    return "\n".join(parts)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(add_help=False)
+    for k in ("skill", "refs", "brief", "out", "check", "diff", "state", "root", "batch", "reviewer", "tier", "tier-reason", "prev-review"):
+        ap.add_argument(f"--{k}", default="")
+    ap.add_argument("--rereview", action="store_true")
+    print(build(ap.parse_args(argv)))
+
+
+if __name__ == "__main__":
+    main()

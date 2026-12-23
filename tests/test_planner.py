@@ -42,7 +42,10 @@ else:
     result = f"# Claude 方案\\n\\nsession={{sid}}\\n"
     usage = {{"input_tokens": 100, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 300, "output_tokens": 50}}
 
-print(json.dumps({{"result": result, "session_id": sid, "usage": usage}}, ensure_ascii=False))
+# 第一次请求拆成两条消息，编号相同
+for mid in ("m1", "m1", "m2"):
+    print(json.dumps({{"type": "assistant", "message": {{"id": mid}}}}))
+print(json.dumps({{"type": "result", "result": result, "session_id": sid, "usage": usage, "total_cost_usd": 1.234, "num_turns": 6}}, ensure_ascii=False))
 """
     return helpers.write_exec(os.path.join(bin_dir, "claude"), script)
 
@@ -121,7 +124,7 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "default")
         self.assertEqual(argv[argv.index("--model") + 1], "claude-test-m")
         self.assertEqual(argv[argv.index("--effort") + 1], "high")
-        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "stream-json")
         sid = argv[argv.index("--session-id") + 1]
         uuid.UUID(sid)  # 合法 UUID
         allowed_slice = argv[argv.index("--allowedTools") + 1: argv.index("--disallowedTools")]
@@ -131,10 +134,16 @@ class PlannerTest(unittest.TestCase):
         self.assertFalse(any(t.startswith("Bash") for t in allowed_slice))
         for tool in ("Edit", "Write", "NotebookEdit", "Bash"):
             self.assertIn(tool, denied_slice)
+        # 不带 CLAUDE.md、技能、插件、MCP 和别的工具，缓存用 5 分钟档：开头要花的 token 少一个数量级
+        self.assertIn("--safe-mode", argv)
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(argv[argv.index("--tools") + 1: argv.index("--allowedTools")], ["Read", "Grep", "Glob", "WebSearch", "WebFetch"])
+        self.assertTrue(argv[argv.index("--system-prompt") + 1])
+        self.assertEqual(child_env.get("FORCE_PROMPT_CACHING_5M"), "1")
         self.assertIn("只读的技术方案顾问", calls[0]["prompt"])
         self.assertIn("只能读文件和查资料，不能运行命令", calls[0]["prompt"])
         self.assertIn("设计一个只读方案", calls[0]["prompt"])
-        self.assertIn("合计 token=470", r1.stdout)
+        self.assertIn("合计 token=170（缓存读 300，请求 2 次，约 $1.23）", r1.stdout)
 
         plan_path = os.path.join(self.state, "design.plan.md")
         with open(plan_path, encoding="utf-8") as f:
@@ -147,9 +156,11 @@ class PlannerTest(unittest.TestCase):
         self.assertEqual(rec1["model"], "claude-test-m")
         self.assertEqual(rec1["effort"], "high")
         self.assertEqual(rec1["conv"], sid)
-        self.assertEqual(rec1["tokens"], "470")
+        self.assertEqual(rec1["tokens"], "170")  # 不含缓存读，和 agy 一个口径
+        self.assertEqual((rec1["cache_read"], rec1["cost"]), ("300", "1.23"))
         rec1_done = dict(rec1, code="c1", st="done")
-        self.assertIn("470 tokens", status.state_word(rec1_done, runs=[rec1_done]))
+        self.assertIn("170 tokens", status.state_word(rec1_done, runs=[rec1_done]))
+        self.assertIn("用量：170 token · 缓存读 300 · 约 $1.23", status.format_detail(rec1_done, [rec1_done], lang="zh"))
 
         # 失败时不覆盖已有方案
         rf = self._run_plan(["design", "--resume"], extra_env={"FAKE_CLAUDE_FAIL": "1"})
@@ -160,7 +171,7 @@ class PlannerTest(unittest.TestCase):
         # 续接沿用同一 UUID（即便环境改回 codex，日志记录的 planner=claude 仍能续接），并校验权限、用量与环境清理
         r2 = self._run_plan(["design", "--resume"], extra_env=dict(dirty_env, AGY_PLANNER="codex"))
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-        self.assertIn("合计 token=240", r2.stdout)
+        self.assertIn("合计 token=40（", r2.stdout)
         call_r = self._calls(self.claude_rec)[-1]
         self.assertNotIn("CLAUDE_EFFORT", call_r["env"])
         self.assertNotIn("CLAUDE_CODE_SESSION_ID", call_r["env"])
