@@ -273,7 +273,7 @@ if [[ $REVIEWER == claude ]]; then
   conv=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
   print -r -- "session id: $conv" >> "$LOG"
   parsed=$(printf '%s' "$PROMPT" | python3 -I "$SKILL/scripts/claude_ro.py" --out "$RAW_OUT" --log "$LOG" \
-    --model "$MODEL" --effort "$EFFORT" --session-id "$conv")
+    --beat "$RUNS/$CODE.beat" --model "$MODEL" --effort "$EFFORT" --session-id "$conv")
   tool_rc=$?
   IFS=$'\t' read -r tok conv cache_read cost calls <<< "$parsed"
 

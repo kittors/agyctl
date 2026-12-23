@@ -144,6 +144,7 @@ print(json.dumps({{
         rec = session.load(os.path.join(self.home, "runs", "c1.rec"))
         self.assertEqual((rec["tokens"], rec["cache_read"], rec["cost"]), ("35010", "90000", "0.62"))
         self.assertEqual(rec["review_verdict"], "pass")
+        self.assertTrue(os.path.exists(os.path.join(self.home, "runs", "c1.beat")), "审核中途要有心跳，否则状态会显示没动静")
 
         # 出错时不当成通过，原因看得到
         r2 = review({"FAKE_CLAUDE_FAIL": "1"})

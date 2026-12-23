@@ -1,4 +1,5 @@
 """流程闭环测试：plan.sh、check.py、review.sh、agy-run.sh 自动审核返工与 watch.py next= 链式等待。"""
+import glob
 import io
 import json
 import os
@@ -726,6 +727,7 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(self.state, "cl-1.md")))
         claude_argv = _read_jsonl(self.claude_rec)[-1]["argv"]
         self.assertNotIn("--model", claude_argv)
+        self.assertTrue(glob.glob(os.path.join(self.home, "runs", "c*.beat")), "出方案中途要有心跳，否则状态会显示没动静")
         self.assertEqual(claude_argv[claude_argv.index("--effort") + 1], "xhigh")
 
         # agy 编排期间修改仓库会报警并返回非 0，且不生成批次文件

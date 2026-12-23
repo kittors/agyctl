@@ -187,7 +187,7 @@ calls=""
 PLAN_FILE="$STATE/$N.plan.md"
 
 if [[ $PLANNER == claude ]]; then
-  CLAUDE_ARGS=(--out "$PLAN_FILE" --log "$LOG" --model "$MODEL" --effort "$EFFORT" --web)
+  CLAUDE_ARGS=(--out "$PLAN_FILE" --log "$LOG" --beat "$RUNS/$CODE.beat" --model "$MODEL" --effort "$EFFORT" --web)
   if (( IS_RESUME )); then
     print -r -- "resume $(date '+%F %T') code=$CODE planner=claude model=$MODEL effort=$EFFORT session=$SID" >> "$LOG"
     print -r -- "session id: $SID" >> "$LOG"

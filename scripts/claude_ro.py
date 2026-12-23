@@ -5,7 +5,7 @@
 实测四万多 token；这里只留读文件的工具和一句系统提示，约三千五。
 缓存用 5 分钟档：几轮之间隔不了那么久，写入比 1 小时档便宜。
 
-用法：claude_ro.py --out <结果文件> --log <日志> (--session-id <ID> | --resume <ID>) [--model M] [--effort E] [--web]
+用法：claude_ro.py --out <结果文件> --log <日志> (--session-id <ID> | --resume <ID>) [--beat <心跳文件>] [--model M] [--effort E] [--web]
 标准输出一行，用制表符隔开：token（不含缓存读）、会话、缓存读、费用（美元）、请求次数；拿不到的写 ?。
 退出码和 claude 一样。失败时不动结果文件，原因写进日志。"""
 import argparse
@@ -14,6 +14,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 READ_TOOLS = ("Read", "Grep", "Glob")
 WEB_TOOLS = ("WebSearch", "WebFetch")
@@ -73,6 +74,20 @@ def read_stream(lines):
     return result, len(ids - {None}), "".join(other)
 
 
+def beating(lines, path):
+    """有输出就每 10 秒碰一下心跳文件。日志到结束才写，只看它的话，正常在读代码的也会显示成没动静。"""
+    at = 0.0
+    for line in lines:
+        if path and time.time() - at >= 10:
+            at = time.time()
+            try:
+                with open(path, "a"):
+                    os.utime(path, None)
+            except OSError:
+                pass
+        yield line
+
+
 def summarize(obj, calls, other, sid):
     """取正文和用量；没有结果那一行就把原文当正文。"""
     info = {"text": other, "sid": sid, "tokens": "?", "cache_read": "?", "cost": "?", "calls": str(calls) if calls else "?"}
@@ -97,6 +112,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--out", required=True)
     ap.add_argument("--log", required=True)
+    ap.add_argument("--beat", default="")
     ap.add_argument("--model", default="")
     ap.add_argument("--effort", default="")
     ap.add_argument("--web", action="store_true")
@@ -113,7 +129,7 @@ def main(argv=None):
             return 127
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda n, _f: p.send_signal(n))
-        info = summarize(*read_stream(p.stdout), sid)
+        info = summarize(*read_stream(beating(p.stdout, a.beat)), sid)
         rc = p.wait()
         rc = rc if rc >= 0 else 128 - rc
         if sid and info["sid"] != sid:
