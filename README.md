@@ -71,7 +71,7 @@ The screenshots show the real program with demo data. [`docs/demo.py`](docs/demo
 |---|---|---|
 | Boss | The session you're in | Sets goals, writes briefs, reads verdicts, pushes and releases |
 | Planner | `agy`<br/>`gemini-4-carbon-high` | Plans hard problems and writes the briefs, only when needed |
-| Reviewer | `agy`<br/>`gemini-4-carbon-high` | Compares the diff, test results and screenshots with the acceptance criteria |
+| Reviewer | `agy`<br/>`gemini-4-carbon-high` | Checks the diff, test results and screenshots against the criteria |
 | Worker | `agy`<br/>`gemini-helium-xhigh` | Writes code, runs tests, takes screenshots and commits |
 
 The planner and reviewer can also run on `codex` or `claude`, or be handled by the boss. The worker always runs on `agy`.
