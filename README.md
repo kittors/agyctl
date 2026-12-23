@@ -63,19 +63,9 @@ The screenshots show the real program with demo data. [`docs/demo.py`](docs/demo
 
 ## How it works
 
-```mermaid
-flowchart TD
-    you(["You"]) -->|goal| boss["Boss<br/>your session"]
-    boss -->|brief| worker["Worker<br/>codes, tests, commits"]
-    boss -.->|hard problem| planner["Planner<br/>read-only"]
-    planner -.->|plan and briefs| worker
-    worker <-->|parallel parts| forks["Forks<br/>one worktree each"]
-    worker --> check["Static check<br/>no tokens"]
-    check --> reviewer["Reviewer<br/>clean read-only session"]
-    reviewer -->|rework: cause and fix| worker
-    reviewer -.->|two rounds were not enough| planner
-    reviewer -->|short verdict| boss
-```
+<p align="center">
+  <img src="docs/images/flow-en.svg" width="100%" alt="You give the boss a goal. The boss sends a brief to the worker, which can split the work between forks. A static check and the reviewer follow. The reviewer sends rework back to the worker and a short verdict to the boss. The planner steps in for hard problems, or when two rounds of rework were not enough." />
+</p>
 
 | Role | Default | What it does |
 |---|---|---|

@@ -66,19 +66,9 @@ agyctl 由两部分组成：
 
 ## 工作原理
 
-```mermaid
-flowchart TD
-    you(["你"]) -->|目标| boss["老板<br/>你正在用的会话"]
-    boss -->|任务说明| worker["干活<br/>写代码、测试、提交"]
-    boss -.->|难题| planner["编排<br/>只读"]
-    planner -.->|方案和任务说明| worker
-    worker <-->|并行的部分| forks["分身<br/>各用一个 worktree"]
-    worker --> check["静态检查<br/>不花 token"]
-    check --> reviewer["审核<br/>干净的只读会话"]
-    reviewer -->|返工：原因和改法| worker
-    reviewer -.->|两轮还没改好| planner
-    reviewer -->|简短结论| boss
-```
+<p align="center">
+  <img src="docs/images/flow-zh.svg" width="100%" alt="你把目标告诉老板，老板写好任务说明交给干活的，大活可以拆给几个分身。做完先过静态检查，再由审核把关：要返工就带着原因和改法交回去，结论简短地报给老板。遇到难题，或者返工两轮还没改好，就由编排重新出方案。" />
+</p>
 
 | 角色 | 默认 | 做什么 |
 |---|---|---|
