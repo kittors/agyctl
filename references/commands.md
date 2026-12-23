@@ -1,0 +1,62 @@
+# 命令、分组、中途沟通与省 token 参考
+
+## 指令与脚本大全（中英文都认）
+
+下文 `<skill>` 指本 skill 目录，`<状态目录>` 用 `<skill>/scripts/agy-run.sh path` 查（仓库的 `notes/` 被 git 忽略时是 `notes/agy/`，否则是自带忽略规则的 `.agy/`）。
+
+| 用法 | 命令 | 说明 |
+|---|---|---|
+| 出方案并拆批 | `<skill>/scripts/plan.sh <名> [--resume]` | 按 `planner` 设置（默认 `agy`）只读出方案，保存 `<名>.plan.md` 和 `<名>-1.md`、`<名>-2.md`，打印不超过 15 行摘要；`codex-plan.sh` 为转发兼容 |
+| 派活（支持连续派批） | `<skill>/scripts/agy-run.sh <批次> [批次2 …] [--resume <上一批\|会话ID>] [--no-review] [--more-fix]` / `<批次> --answer` | 连续多批通过后自动续接同一会话，停下或全完只叫醒一次（≤ 30 行）；`--no-review` 对每批生效，`--answer` 仅单批；干完自动跑 `check.py` 和 `review.sh`；断网报错或无动静超 6 分钟自动等网通续接（最多 3 次）；审核不过先返工 `fix-rounds` 轮，还没好就自动重新出方案、开新会话换个做法再改一轮，再不行记进 `leftover.md` 收口；同一批最多返工 4 轮，用户专门要求接着改同一批时加 `--more-fix` 重新数 |
+| 单独审核 | `<skill>/scripts/review.sh <批次> [--prev-review-rev <rev>] [--prev-review <file>]` | 按 `check.py` 自动分快审/细审，查到的事实交给审核一起判断；复审只看上轮必须改与增量 diff；结论写 `<批次>.review.md` |
+| 静态检查 | `python3 -I <skill>/scripts/check.py --repo <root> [--base <rev>] [--parent-code <编号>] [--runs <dir>] [--out <diff>] [--json]` | 不花 token 判审核档位，列出未提交、AI 署名、本批残留的分身分支、作者、CI/门禁、删断言、新跳过，生成 `-W`（过大退回 `-U15`）diff |
+| 状态与列表 | `<skill>/scripts/status.sh [编号 \| 组编号 \| list]` | 查本组、某次运行、某组或所有组 |
+| 等整条链 | `<skill>/scripts/agy-wait.sh <编号>` | 顺着 `next` 一直等到整条审核/返工链结束 |
+| 插话 | `<skill>/scripts/tell.sh <编号> '<内容>'` | 哪个会话都能给任何正在跑的 agy 留话 |
+| 停掉 | `<skill>/scripts/agy-stop.sh <编号>` | 停掉运行（连同分身），打印续接命令 |
+| 优先级 | `agyctl prio <编号> high\|normal` | 切换任务优先级，分身跟着负责人 |
+| 打开老板 | `agyctl boss` | 按 `boss` 设置在当前目录打开 `claude`/`codex`/`agy`；设 `auto` 时说明跟随当前会话 |
+| 查代码/日志 | `<skill>/scripts/ask.sh '<问题>' [...]` / `-f <文件>` / `--resume <编号> '<追问>'` | 只读查询，不占目录锁，同时最多 3 个；强度默认 `high`（`ask-effort`），打印不超过 15 行短结论并存全文到 `<状态目录>/ask/<编号>.md` |
+| 配置与界面 | `agyctl config` / `agyctl set [<项> <值>]` / `agyctl unset <项>` / `agyctl` | 查看或修改 25 项设置；不带参数打开全屏 TUI |
+| 手册 | 读 `<skill>/references/manual.md` | `/agy help` 或用户问用法时原样发送 |
+
+## 编号和组
+
+每次运行都登记编号：干活的 agy 是 `a` 开头，编排和审核是 `c` 开头（审核记录 `kind=review`、`parent=<被审编号>`），只读查询是 `q` 开头（`kind=ask`，不占目录锁，全机同时最多 3 个，多的排队），全机递增。组就是主会话，按宿主识别：
+- Claude Code：`CLAUDE_CODE_SESSION_ID`（侧边聊天、带着对话开出的子会话都算进主会话那组，并标明是谁派的；全新子会话自成一组；显示应用会话编号前 8 位）
+- Codex：`CODEX_THREAD_ID`（显示 `codex <前8位>`）
+- Antigravity：`ANTIGRAVITY_CONVERSATION_ID`（显示 `antigravity <前8位>`）
+- 都没有则记为 `terminal`；分身算在负责人那一组。
+
+哪个会话都能查、能插话、调优先级；回答提问、续接下一批、最终验收拍板，只由派它的会话做。
+
+## 确认请求（exit 75）
+
+连续 `idle` 分钟（默认 30）没动静、又不在等别的任务，脚本才打印现场并以 75 退出；任务还在跑，没停。跑着的命令 CPU 不涨、进程也没增减，同样算没动静。
+- 像在干活（长测试/长构建、CPU 在动、网络在收）或说不准：跑 `agy-wait.sh <编号>` 接着等（见 `references/hosts.md`）。
+- 确认卡死：跑 `agy-stop.sh <编号>` 停掉，再按提示续接（先写新批次说明一两句交代卡在哪）。
+- 拿不准就先接着等；第二次仍无变化就停掉续接；续接后再卡住，先用 `ask.sh` 查清卡在哪，再换个做法派。
+
+## 中途沟通
+
+- **任务提问：** 遇到只能人拍板的事，干活的会话会把能做的做完，问题写到 `<批次>.ask.md` 后结束。技术问题老板直接答，用户看得出区别的取舍问用户；回答写到 `<批次>.answer.md`，跑 `agy-run.sh <批次> --answer`。
+- **插话：** 跑 `tell.sh <编号> '<内容>'`（不直接写文件），它做完手上这一项、提交后会看并写进汇报。
+
+## 设置项（友好名 / 环境变量 / 默认）
+
+- **角色（工具 / 模型 / 推理强度）：**
+  - `boss` / `AGY_BOSS` / `auto`（`auto|claude|codex|agy`）；`boss-model`、`boss-effort` / `auto`
+  - `planner` / `AGY_PLANNER` / `agy`（`boss|agy|codex|claude`）；`planner-model`、`planner-effort` / `auto`
+  - `reviewer` / `AGY_REVIEWER` / `agy`（`boss|agy|codex|claude`）；`reviewer-model`、`reviewer-effort` / `auto`；`review-fast-model` / `AGY_REVIEW_FAST_MODEL` / `auto`（agy 下同干活系列 `high`，其他工具用审核模型降一档）
+  - `worker` / `AGY_WORKER` / `agy`（`agy`）；`worker-model`、`worker-effort` / `auto`
+  - 模型 `auto`：agy 的 planner/reviewer 用 `gemini-4-carbon-high`，worker 用 `gemini-helium-xhigh`；claude/codex 不传模型参数。强度 `auto`：agy 跟模型后缀，claude 用 `xhigh`，codex 不传。换工具时，该角色的模型和强度自动回 `auto`。
+- **并发：** `mode`（整机 `gentle|balanced|extreme`，默认 `balanced`）、`heavy`（整机 `auto` 或 `1–32`）、`workers`（`auto` 或 `1–32`）、`solo-wait`（整机 `auto` 默认 60s 或 `0–600`）、`mem-floor`（整机 `auto` 或 `10–90`）、`cpu-floor`（整机 `auto` 或 `0–90`）。
+- **流程：** `fix-rounds`（照审核意见自动返工几轮，还没好再换一次做法，`0–3`，默认 `2`，`0` 不自动返工）、返工上限 `AGY_FIX_TOTAL`（每批，默认 `4`；不在设置界面，只认环境变量和 `config.zsh`）、`boss-context`（默认 `150000`，超过只提醒，`0` 关闭）、`worker-context`（`AGY_WORKER_CONTEXT`，默认 `400000`，`0` 不限，最大 `500000`）、`idle`（默认 `30` 分钟）、`ask-effort`（`auto` = `high`，或探针支持的推理强度）。
+- **界面：** `lang`（整机 `auto|en|zh`）。
+- **兼容：** `agy-model`、`agy-effort` 等于 worker；`claude-model`、`codex-model` 及对应强度在 `planner` 正好是那个工具时等于 planner。老设置文件、老环境变量、`config.zsh` 继续有效。
+
+## 省 token 要点
+
+- 老板会话最贵：要了解代码、日志、故障时先用 `ask.sh` 交给干活模型去查，每批目标不超过 6 次调用（写说明、跑命令、看结论）。不写代码、不逐个读 diff、不跑测试、不开子代理。
+- 实测：新开 agy 会话光系统提示约 2.9 万全价输入 token；参数不变、隔一两分钟续接主要走缓存（新增约 2 千）；模型/强度一变或隔二十多分钟缓存过期。
+- 超过 `boss-context`（默认 15 万）时，结论末尾会提醒老板后面只看短结论，查代码、看日志交给 `ask.sh`。不用换会话：按 2026-12-22 的 15 个老板会话模拟，换会话最多省 7%，换得勤反而多花一到四成。

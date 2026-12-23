@@ -1,0 +1,1172 @@
+#!/bin/zsh
+# 派一批或多批活给 agy：登记编号和分组、同一目录排队、实时记下在干啥、按次记账（续接时只记增量）；
+# 支持连续派批（a b c）、接着上一批的会话跑、回答 agy 的提问、中途插话、上下文封顶。
+# 默认干完后在同一脱离进程里自动跑 review.sh。结论为返工时全程自动，见 rework.py：先续接同一会话照审核意见改 AGY_FIX_ROUNDS 轮，
+# 还没好就跑 plan.sh 重新查原因、开新会话换个做法再改一轮，再不行记进 leftover.md 交给老板收口。同一批最多返工 AGY_FIX_TOTAL 轮（默认 4）。
+# 用法：
+#   agy-run.sh <批次> [批次2 …] [--resume <批次|会话ID>] [--no-review] [--more-fix]
+#   （--more-fix：用户专门要求接着改同一批时才加，返工轮数重新数）
+#   agy-run.sh <批次> --answer [--no-review]
+#   agy-run.sh path                            打印状态目录
+# 整个脚本包在一对大括号里：zsh 先读完再执行，运行中改这个文件不会影响正在跑的那次。
+{
+set -u
+SKILL=${0:A:h:h}
+source "$SKILL/scripts/lib.zsh"
+if [[ -n ${AGY_INNER:-} ]]; then
+  # 脱离出去单独运行的后一半（见下面「负责人」）：变量由前一半准备好
+  adopt "$AGY_INNER"; rm -f "$AGY_INNER"; unset AGY_INNER
+  rec pid $$
+else
+resolve_state
+NO_REVIEW=0
+HAS_RESUME=0
+RESUME_ARG=""
+HAS_ANSWER=0
+MORE_FIX=0
+BATCHES=()
+while (( $# > 0 )); do
+  case $1 in
+    --no-review) NO_REVIEW=1; shift ;;
+    --more-fix) MORE_FIX=1; shift ;;
+    --resume)
+      [[ $# -ge 2 ]] || { print -r -- "--resume 后面要给批次名或会话 ID"; exit 2; }
+      HAS_RESUME=1; RESUME_ARG=$2; shift 2 ;;
+    --answer) HAS_ANSWER=1; shift ;;
+    --) shift; BATCHES+=("$@"); break ;;
+    --*) print -r -- "不认识的参数：$1"; exit 2 ;;
+    *) BATCHES+=("$1"); shift ;;
+  esac
+done
+[[ ${BATCHES[1]:-} == path && ${#BATCHES[@]} == 1 ]] && { print -r -- "$STATE"; exit 0; }
+# agy 里面不能直接再开 agy（同一目录会互相等死）；要并行用 agy-fork
+[[ -n ${AGY_CODE:-} ]] && { print "agy 运行中不能再调 agy-run.sh；要并行请用 agy-fork"; exit 2; }
+(( ${#BATCHES[@]} >= 1 )) || { print -r -- "用法：agy-run.sh <批次> [批次2 …] [--resume <批次|会话ID> | --answer] [--no-review] [--more-fix]"; exit 2; }
+
+conv_of() {
+  python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("conversation_id", ""))' "$1" 2>/dev/null
+}
+
+# 开跑前一次性检查所有参数和批次：有一个不对就一个都不开，一次说全
+CHECK_ERRS=()
+if (( HAS_ANSWER && HAS_RESUME )); then
+  CHECK_ERRS+=("--answer 不能和 --resume 同时使用")
+fi
+if (( HAS_ANSWER && ${#BATCHES[@]} > 1 )); then
+  CHECK_ERRS+=("--answer 只能配单批使用（当前传了 ${#BATCHES[@]} 批：${(j:, :)BATCHES}）")
+fi
+
+typeset -A SEEN_BATCH=()
+for _b in "${BATCHES[@]}"; do
+  if [[ -n ${SEEN_BATCH[$_b]:-} ]]; then
+    CHECK_ERRS+=("批次名重复：$_b")
+  else
+    SEEN_BATCH[$_b]=1
+  fi
+  _bf="$STATE/$_b.md"
+  [[ -s $_bf ]] || CHECK_ERRS+=("缺少批次说明：$_bf")
+  if (( HAS_ANSWER && ${#BATCHES[@]} == 1 )); then
+    _af="$STATE/$_b.answer.md"
+    [[ -s $_af ]] || CHECK_ERRS+=("缺少回答：$_af")
+    _ac=$(conv_of "$STATE/$_b.json")
+    [[ -n $_ac ]] || CHECK_ERRS+=("找不到这一批的会话：$STATE/$_b.json")
+  else
+    if [[ -e $STATE/$_b.json ]]; then
+      CHECK_ERRS+=("批次名 $_b 已经用过。新任务请换个名字；同一任务接着做请加 --resume $_b")
+    fi
+  fi
+done
+
+RESUME="" ANSWER=""
+if (( HAS_RESUME )); then
+  if [[ -f $STATE/$RESUME_ARG.json ]]; then
+    RESUME=$(conv_of "$STATE/$RESUME_ARG.json")
+  else
+    RESUME=$RESUME_ARG
+  fi
+  [[ -n $RESUME ]] || CHECK_ERRS+=("找不到要续接的会话：$RESUME_ARG")
+elif (( HAS_ANSWER && ${#BATCHES[@]} == 1 )); then
+  ANSWER="$STATE/${BATCHES[1]}.answer.md"
+  RESUME=$(conv_of "$STATE/${BATCHES[1]}.json")
+fi
+
+if (( ${#CHECK_ERRS[@]} > 0 )); then
+  for _e in "${CHECK_ERRS[@]}"; do
+    print -r -- "$_e"
+  done
+  exit 2
+fi
+
+B=${BATCHES[1]}
+REMAIN_INIT=("${BATCHES[@]:1}")
+BRIEF=$STATE/$B.md
+
+worker_json=$(python3 -I "$SKILL/scripts/settings.py" role worker --json --state "$STATE" --root "$ROOT") || {
+  print -r -- "解析干活角色设置失败"; exit 2
+}
+worker_lines=("${(@f)$(python3 -I -c '
+import json, sys
+d = json.loads(sys.argv[1])
+print(d.get("model", ""))
+print(d.get("effort", ""))
+' "$worker_json")}")
+MODEL=${worker_lines[1]:-}
+EFFORT=${worker_lines[2]:-}
+
+reviewer_json=$(python3 -I "$SKILL/scripts/settings.py" role reviewer --json --state "$STATE" --root "$ROOT") || {
+  print -r -- "解析审核角色设置失败"; exit 2
+}
+REVIEWER_TOOL=$(python3 -I -c 'import json, sys; print((json.loads(sys.argv[1]).get("tool") or "").lower())' "$reviewer_json")
+
+FIX_ROUNDS=${AGY_FIX_ROUNDS:-2}
+FIX_TOTAL=${AGY_FIX_TOTAL:-4}
+[[ $FIX_TOTAL == <1-> ]] || FIX_TOTAL=4
+BOSS_CONTEXT=${AGY_BOSS_CONTEXT:-150000}
+WORKER_CONTEXT=${AGY_WORKER_CONTEXT:-400000}
+TIMEOUT=${AGY_TIMEOUT:-0s}
+RULES=$STATE/rules.md
+[[ -s $RULES ]] || RULES=$SKILL/references/agy-rules.md
+ADD=()
+if (( ${+AGY_ADD_DIRS} )); then
+  for d in ${AGY_ADD_DIRS[@]}; do [[ -d $d ]] && ADD+=(--add-dir "$d"); done
+fi
+ROLE=${AGY_ROLE:-lead}
+if (( ${#BATCHES[@]} > 1 )) && [[ $ROLE == worker ]]; then
+  print -r -- "分身不支持一次派多批"
+  exit 2
+fi
+# 返工到上限的批次不再派，打印怎么收口。分身和回答提问不看。
+if [[ $ROLE != worker ]] && (( ! HAS_ANSWER )); then
+  _act=check
+  (( MORE_FIX )) && _act=more
+  _m=$(python3 -I "$SKILL/scripts/rework.py" $_act "$STATE" "$FIX_TOTAL" "${BATCHES[@]}")
+  if [[ -n $_m ]]; then
+    print -r -- "$_m"
+    exit 2
+  fi
+fi
+WNOTE=""
+if [[ $ROLE == worker ]]; then
+  WNOTE="你是分身：负责人 ${AGY_PARENT:-?} 拆出来的一块。工作目录 $ROOT，分支 $(git -C "$ROOT" branch --show-current)。按长期规则「分身」一节做。"$'\n\n'
+fi
+RULES_SUM=$(shasum < "$RULES" | cut -c1-16)
+
+read_title() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r"^\s*#+\s*(.+?)\s*$", line)
+            if m:
+                t = re.sub(r"^本批任务[：:]\s*", "", m.group(1)).strip()
+                if t:
+                    print(t)
+                    break
+except OSError:
+    pass
+PY
+}
+
+TITLE=$(read_title "$BRIEF")
+BASE_REV=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+IS_MULTI=0
+(( ${#BATCHES[@]} > 1 )) && IS_MULTI=1
+
+# 登记：编号、分组（主会话，见 session.py）、发起的会话、项目、进程。分身的编号由 agy-fork 预先分好。
+who_am_i
+if [[ -n ${AGY_NEW_CODE:-} ]]; then CODE=$AGY_NEW_CODE; else CODE=$(new_code a); fi
+unset AGY_NEW_CODE
+PROJ=${$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null):h:t}
+if [[ -z $PROJ ]]; then PROJ=${ROOT:t}; elif [[ $PROJ != ${ROOT:t} ]]; then PROJ=$PROJ/${ROOT:t}; fi
+for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" "parent=${AGY_PARENT:-}" \
+  "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "resume=$RESUME" \
+  "title=$TITLE" "base=$BASE_REV"; do
+  print -r -- "$kv" >> "$RUNS/$CODE.rec"
+done
+if (( ${#REMAIN_INIT[@]} > 0 )); then
+  print -r -- "queue=${(j:,:)REMAIN_INIT}" >> "$RUNS/$CODE.rec"
+fi
+if [[ -f $SKILL/scripts/boss_info.py ]]; then
+  python3 -I "$SKILL/scripts/boss_info.py" record "$RUNS/$CODE.rec" 2>/dev/null || true
+fi
+print -r -- "agy 编号 $CODE（组 $GLABEL$VW）"
+# 负责人：后一半交给脱离出去的进程跑，这个脚本转去等它（见 lib.zsh 的 hand_off）。
+# 分身由 agy-fork 开，本来就单独运行，直接往下跑。
+if [[ $ROLE == worker ]]; then
+  rec pid $$
+else
+  hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
+    CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT TITLE BASE_REV CLIENT BY VIA HOST PROJ
+fi
+fi
+keep_awake "$$"
+
+build_batch_prompt() {
+  local batch_name=$1 brief_file=$2 use_resume=$3 use_answer=$4
+  local paths="这一批的提问写到 @ASK_FILE@，插话看 @INBOX_FILE@，拆分身时说明写到 @FORK_BRIEF@（以这里为准）。"
+  local refresh=""
+  if [[ -n $use_resume && $(cat "$STATE/.rules-$use_resume" 2>/dev/null) != "$RULES_SUM" ]]; then
+    refresh="长期规则更新了，从这一批起以下面这份为准："$'\n\n'"$(<"$RULES")"$'\n\n---\n\n'
+  fi
+  local p=""
+  if [[ -n $use_answer ]]; then
+    p="${refresh}这是对你提问的回答："$'\n\n'"$(<"$use_answer")"$'\n\n'"照回答把这一批剩下的做完，汇报格式不变。$paths"
+  elif [[ -n $refresh ]]; then
+    p="$refresh${paths}下面是新的一批。"$'\n\n'"$(<"$brief_file")"
+  elif [[ -n $use_resume ]]; then
+    p="继续遵守本会话开头的长期规则。${paths}下面是新的一批。"$'\n\n'"$(<"$brief_file")"
+  else
+    p="$(<"$RULES")"$'\n\n---\n\n'"$WNOTE$(<"$brief_file")"
+  fi
+  local askf="$STATE/$batch_name.ask.md"
+  local inbox="$STATE/$batch_name.inbox.md"
+  local fb="$STATE/$batch_name-<名>.md"
+  p=${p//@ASK_FILE@/$askf}
+  p=${p//@INBOX_FILE@/$inbox}
+  p=${p//@FORK_BRIEF@/$fb}
+  print -rn -- "$p"
+}
+
+read_batch_title() {
+  python3 -I - "$1" <<'PY'
+import re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = re.match(r"^\s*#+\s*(.+?)\s*$", line)
+            if m:
+                t = re.sub(r"^本批任务[：:]\s*", "", m.group(1)).strip()
+                if t:
+                    print(t)
+                    break
+except OSError:
+    pass
+PY
+}
+
+ORIG_CODE=$CODE
+ORIG_B=$B
+CUR_CODE=$CODE
+CUR_B=$B
+OUT_FILE=$(sed -n 's/^out=//p' "$RUNS/$ORIG_CODE.rec" | tail -1)
+[[ -n $OUT_FILE ]] || OUT_FILE="$RUNS/$ORIG_CODE.out"
+FIRST_CODE=$ORIG_CODE
+MULTI_FILE="$STATE/.multi-$FIRST_CODE.jsonl"
+(( IS_MULTI )) && : > "$MULTI_FILE"
+
+HELD=""
+QPID=""
+PREV=""
+finish() {
+  [[ -n $QPID ]] && kill -TERM "$QPID" 2>/dev/null
+  [[ -n $HELD ]] && drop_lock "$HELD"
+  [[ -n $PREV ]] && rm -f "$PREV"
+  [[ -n ${MULTI_FILE:-} ]] && rm -f "$MULTI_FILE"
+  if [[ -n ${CUR_CODE:-} && -f $RUNS/$CUR_CODE.rec ]]; then
+    grep -q '^end=' "$RUNS/$CUR_CODE.rec" 2>/dev/null || {
+      print -r -- "end=$(date +%s)" >> "$RUNS/$CUR_CODE.rec"
+      print -r -- "rc=${rc:-130}" >> "$RUNS/$CUR_CODE.rec"
+    }
+  fi
+}
+trap finish EXIT
+trap '[[ -n $QPID ]] && { kill -TERM "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; }; exit 130' INT TERM
+
+write_prev_snapshot() {
+  local prev_file=$1 conv_id=$2
+  print '{}' > "$prev_file"
+  [[ -n $conv_id ]] || return 0
+  python3 -I - "$STATE" "$conv_id" > "$prev_file" <<'PY'
+import glob, json, os, sys
+state, conv = sys.argv[1], sys.argv[2]
+best = {}
+for f in glob.glob(os.path.join(state, "*.json")):
+    try:
+        d = json.load(open(f, encoding="utf-8"))
+    except Exception:
+        continue
+    if d.get("conversation_id") == conv:
+        if ((d.get("usage") or {}).get("total_tokens") or 0) >= ((best.get("usage") or {}).get("total_tokens") or 0):
+            best = d
+print(json.dumps(best))
+PY
+}
+
+# 续接时模型或推理强度和会话开头不一样，缓存就对不上
+warn=""
+if [[ -n $RESUME && -f $STATE/.conv-$RESUME ]]; then
+  first=$(<"$STATE/.conv-$RESUME")
+  if [[ $first != "$MODEL $EFFORT" ]]; then
+    warn="续接时模型或推理强度和开头（$first）不一样，缓存会失效"
+    print -r -- "注意：$warn"
+  fi
+fi
+
+# 限流退避期先等（在拿目录锁之前，避免占着目录挡住别人）
+AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-wait $$ "$RUNS/$CODE.rec" &
+QPID=$!
+wait "$QPID"
+qrc=$?
+QPID=""
+(( qrc >= 128 )) && exit $qrc
+
+# 同一个目录同一时间只跑一个 agy；别的目录、别的会话不用等
+HELD=$(root_lock_dir "$ROOT")
+take_lock "$HELD" "$CODE（$B）"
+
+run_agy_once() {
+  local run_code=$1 run_batch=$2 run_prompt=$3 run_prev=$4 run_resume=$5
+  shift 5
+  local extra_args=("$@")
+  local run_log="$STATE/$run_batch.log"
+  local max_net_retries=${AGY_NET_MAX_RETRIES:-3}
+  local net_retries=0
+  net_exhausted=0
+  net_reason=""
+  quota_hhmm=""
+  print -r -- "start $(date '+%F %T') code=$run_code model=$MODEL effort=$EFFORT worker_context=${WORKER_CONTEXT:-0} timeout=$TIMEOUT resume=${run_resume:-无}" > "$run_log"
+  cd "$ROOT" || return 1
+  block_push
+  export AGY_CODE=$run_code AGY_GROUP=$GROUP AGY_ROLE=$ROLE AGY_STATE_DIR=$STATE AGY_BATCH=$run_batch AGY_ROOT=$ROOT
+  export PATH=$SKILL/scripts/bin:$PATH
+  print -r -- "run=$(date +%s)" >> "$RUNS/$run_code.rec"
+
+  local cur_prompt="$run_prompt"
+  local cur_extra=("${extra_args[@]}")
+  while true; do
+    local agy_args=(-p "$cur_prompt")
+    [[ -n $MODEL ]] && agy_args+=(--model "$MODEL")
+    [[ -n $EFFORT ]] && agy_args+=(--effort "$EFFORT")
+    agy_args+=(--mode auto --dangerously-skip-permissions --print-timeout "$TIMEOUT" --output-format stream-json)
+    agy_args+=("${cur_extra[@]}" "${ADD[@]}")
+    if [[ ${WORKER_CONTEXT:-0} =~ ^[0-9]+$ ]] && (( WORKER_CONTEXT > 0 )); then
+      python3 -I "$SKILL/scripts/watch.py" --exec-guard \
+        --json "$STATE/$run_batch.json" --runs "$RUNS" --code "$run_code" --log "$run_log" -- \
+        env AGY_CLI_AUTO_COMPACT_OVERRIDE="$WORKER_CONTEXT" agy "${agy_args[@]}"
+    else
+      python3 -I "$SKILL/scripts/watch.py" --exec-guard \
+        --json "$STATE/$run_batch.json" --runs "$RUNS" --code "$run_code" --log "$run_log" -- \
+        env -u AGY_CLI_AUTO_COMPACT_OVERRIDE agy "${agy_args[@]}"
+    fi
+    rc=$?
+    if (( rc == 0 )); then
+      AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-clear >/dev/null 2>&1 || true
+      break
+    fi
+    local is_net=0 nline=""
+    if (( rc == 124 )); then
+      is_net=1
+      local stall_lbl
+      stall_lbl=$(python3 -I "$SKILL/scripts/watch.py" --stall-label 2>/dev/null || print -r -- "6 分钟")
+      nline="NET"$'\t'"模型等待超过 ${stall_lbl}无动静"
+    else
+      nline=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" net-note "$run_log" --rec "$RUNS/$run_code.rec" 2>/dev/null || true)
+      [[ $nline == NET$'\t'* ]] && is_net=1
+    fi
+    if (( is_net )); then
+      if (( net_retries >= max_net_retries )); then
+        net_exhausted=1
+        net_reason="断网中断（已自动接 ${net_retries} 次仍失败）"
+        print -r -- "net_exhausted=1" >> "$RUNS/$run_code.rec"
+        break
+      fi
+      net_retries=$((net_retries + 1))
+      print -r -- "net_retries=$net_retries" >> "$RUNS/$run_code.rec"
+      print -r -- "net retry $net_retries ($nline)" >> "$run_log"
+      AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" net-wait $$ "$RUNS/$run_code.rec" >> "$run_log" 2>&1
+      local nw_rc=$?
+      if (( nw_rc >= 128 )); then
+        rc=$nw_rc
+        break
+      fi
+      if (( nw_rc != 0 )); then
+        net_exhausted=1
+        net_reason="断网等待超时（15 分钟内未恢复，已自动接 $((net_retries - 1)) 次）"
+        print -r -- "net_exhausted=1" >> "$RUNS/$run_code.rec"
+        break
+      fi
+      print -r -- "--- net retry $net_retries ---" >> "$run_log"
+      local rconv
+      rconv=$(python3 -I - "$STATE/$run_batch.json" "$RUNS/$run_code.rec" "$run_resume" <<'PY'
+import json, os, sys
+jp, rp, fallback = sys.argv[1:4]
+conv = ""
+if os.path.exists(jp):
+    try:
+        conv = str(json.load(open(jp, encoding="utf-8")).get("conversation_id") or "").strip()
+    except Exception:
+        conv = ""
+if not conv and os.path.exists(rp):
+    for ln in open(rp, encoding="utf-8", errors="replace"):
+        if ln.startswith("conv="):
+            v = ln.split("=", 1)[1].strip()
+            if v and v != "?":
+                conv = v
+print(conv or fallback or "")
+PY
+)
+      if [[ -n $rconv && $rconv != "?" ]]; then
+        cur_extra=(--conversation "$rconv")
+        cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"
+      else
+        cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"$'\n\n'"$run_prompt"
+      fi
+      continue
+    fi
+    local qline
+    qline=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-note "$run_log" --rec "$RUNS/$run_code.rec" --model "$MODEL" 2>/dev/null || true)
+    if [[ $qline == QUOTA$'\t'* ]]; then
+      local qrest=${qline#QUOTA$'\t'}
+      quota_hhmm=${qrest%%$'\t'*}
+    fi
+    break
+  done
+  print -r -- "end $(date '+%F %T') exit=$rc" >> "$run_log"
+
+  local summary
+  summary=$(python3 -I - "$STATE/$run_batch.json" "$STATE/$run_batch.out.md" "$run_prev" <<'PY'
+import json, sys
+src, out, prev = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    d = json.load(open(src, encoding="utf-8"))
+except Exception:
+    print("?\t?\t没拿到结果，看日志")
+    sys.exit(0)
+resp = d.get("response") or ""
+last = (d.get("last_response") or "").strip()
+with open(out, "w", encoding="utf-8") as f:
+    f.write(last if len(last) >= 80 else resp)
+u = d.get("usage") or {}
+try:
+    p = json.load(open(prev, encoding="utf-8"))
+except Exception:
+    p = {}
+pu = (p.get("usage") or {}) if p.get("conversation_id") == d.get("conversation_id") else {}
+def g(k):
+    v = u.get(k)
+    if not isinstance(v, (int, float)):
+        return "?"
+    n = v - (pu.get(k) or 0)
+    return n if n >= 0 else "?"
+print("{}\t{}\t状态 {}，输入 {}，输出 {}，思考 {}，缓存读 {}".format(
+    d.get("conversation_id", "?"), g("total_tokens"), d.get("status", "?"),
+    g("input_tokens"), g("output_tokens"), g("thinking_tokens"), g("cache_read_tokens")))
+PY
+)
+  conv=${summary%%$'\t'*}
+  local rest=${summary#*$'\t'}
+  total=${rest%%$'\t'*}
+  detail=${rest#*$'\t'}
+  [[ -z $run_resume && $conv != "?" ]] && print -r -- "$MODEL $EFFORT" > "$STATE/.conv-$conv"
+  [[ $conv != "?" ]] && print -r -- "$RULES_SUM" > "$STATE/.rules-$conv"
+
+  local subs
+  subs=$(sed -n 's/^subagents=//p' "$RUNS/$run_code.rec" | tail -1)
+  note=$warn
+  [[ -n $subs ]] && note="${note:+$note；}用了 $subs 次自带子代理（规则不允许）"
+  asked=0
+  [[ -s $STATE/$run_batch.ask.md ]] && asked=1
+  {
+    print -r -- "end=$(date +%s)"
+    print -r -- "rc=$rc"
+    print -r -- "tokens=$total"
+    [[ $conv != "?" ]] && print -r -- "conv=$conv"
+    (( asked )) && print -r -- "ask=1"
+  } >> "$RUNS/$run_code.rec"
+  local lnote="$run_code $conv${run_resume:+ 续接}${note:+ $note}"
+  (( asked )) && lnote="$lnote 提问"
+  ledger agy "$run_batch" "$rc" "$total" "$lnote"
+  if (( ! IS_MULTI )); then
+    print -r -- "agy $run_batch（$run_code）exit=$rc 会话=$conv${run_resume:+（续接）} 本次 token=$total（$detail）${note:+ 注意：$note}"
+    print -r -- "汇报：$STATE/$run_batch.out.md"
+    local ws=(${(f)"$(grep -lx "parent=$run_code" "$RUNS"/*.rec 2>/dev/null)"})
+    if (( ${#ws} )); then
+      local line="分身：" f
+      for f in $ws; do
+        line+="${f:t:r} $(sed -n 's/^name=//p' "$f" | tail -1) exit=$(sed -n 's/^rc=//p' "$f" | tail -1) token=$(sed -n 's/^tokens=//p' "$f" | tail -1)；"
+      done
+      print -r -- "$line"
+    fi
+    (( asked )) && print -r -- "agy 有问题等回答：$STATE/$run_batch.ask.md"
+    [[ -e $STATE/$run_batch.inbox.md ]] && print -r -- "插话还没被读到：$STATE/$run_batch.inbox.md"
+    if (( rc != 0 )); then
+      tail -5 "$run_log"
+      if (( ${net_exhausted:-0} )); then
+        print -r -- "${net_reason}；网通后用：agy-run.sh ${run_batch}-cont --resume $run_batch"
+      elif [[ -n $quota_hhmm ]]; then
+        print -r -- "这是限流不是出错，约 $quota_hhmm 恢复；现在 --resume $run_batch 会自动等到点再开始。"
+      else
+        print -r -- "没正常结束（被停掉、中断或出错）。先看 git status，再用 --resume $run_batch 让它接着做；连续两次都这样就停下告诉用户。"
+      fi
+    fi
+  fi
+}
+
+STOPPED_AT=""
+STOP_REASON=""
+STOP_REMAIN=()
+BATCH_COUNT=${#BATCHES[@]}
+CUR_CONV=$RESUME
+FIRST_USE_RESUME=$RESUME
+FIRST_USE_ANSWER=$ANSWER
+FINAL_EXIT=0
+REWORK_NOTE=""
+
+for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
+  ORIG_B=${BATCHES[$bi]}
+  REMAIN_BATCHES=("${BATCHES[@]:$bi}")
+  BRIEF="$STATE/$ORIG_B.md"
+  ASKF="$STATE/$ORIG_B.ask.md"
+  INBOX="$STATE/$ORIG_B.inbox.md"
+
+  if (( bi > 1 )); then
+    # 防御性检查：若上一批已被 agyctl stop 标记停止，绝不开下一批
+    if grep -q '^stopped=' "$RUNS/$CUR_CODE.rec" 2>/dev/null; then
+      FINAL_EXIT=130
+      break
+    fi
+    if [[ -z $CUR_CONV || $CUR_CONV == "?" ]]; then
+      STOPPED_AT=$ORIG_B
+      STOP_REASON="上一批未返回有效会话 ID，无法续接"
+      STOP_REMAIN=("$ORIG_B" "${REMAIN_BATCHES[@]}")
+      FINAL_EXIT=1
+      break
+    fi
+    BASE_REV=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+    TITLE=$(read_batch_title "$BRIEF")
+    NEXT_B_CODE=$(new_code a)
+    now_b=$(date +%s)
+    # 先清空上一批的 queue=、建好下一批登记，再往上一批写 next=（避免 watch.py 追丢）
+    print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
+    for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
+      "batch=$ORIG_B" "title=$TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
+      "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "resume=$CUR_CONV" "conv=$CUR_CONV" \
+      "base=$BASE_REV" "pid=$$" "out=$OUT_FILE"; do
+      print -r -- "$kv" >> "$RUNS/$NEXT_B_CODE.rec"
+    done
+    if (( ${#REMAIN_BATCHES[@]} > 0 )); then
+      print -r -- "queue=${(j:,:)REMAIN_BATCHES}" >> "$RUNS/$NEXT_B_CODE.rec"
+    fi
+    if [[ -f $SKILL/scripts/boss_info.py ]]; then
+      python3 -I "$SKILL/scripts/boss_info.py" record "$RUNS/$NEXT_B_CODE.rec" 2>/dev/null || true
+    fi
+    print -r -- "next=$NEXT_B_CODE" >> "$RUNS/$CUR_CODE.rec"
+
+    ORIG_CODE=$NEXT_B_CODE
+    CUR_CODE=$NEXT_B_CODE
+    CUR_B=$ORIG_B
+    FIRST_USE_RESUME=$CUR_CONV
+    FIRST_USE_ANSWER=""
+    warn=""
+  fi
+
+  # 旧的提问和已用过的回答归档，免得和这次混在一起
+  stamp=$(date '+%m%d-%H%M%S')
+  [[ -e $ASKF ]] && mv "$ASKF" "$STATE/$ORIG_B.ask.$stamp.md"
+  [[ -n $FIRST_USE_ANSWER ]] && mv "$FIRST_USE_ANSWER" "$STATE/$ORIG_B.answer.$stamp.md"
+
+  CHAIN_CODES=("$CUR_CODE")
+  CHAIN_START=$(date +%s)
+  PROMPT=$(build_batch_prompt "$ORIG_B" "$BRIEF" "$FIRST_USE_RESUME" "$FIRST_USE_ANSWER")
+  EXTRA=()
+  [[ -n $FIRST_USE_RESUME ]] && EXTRA=(--conversation "$FIRST_USE_RESUME")
+
+  [[ -n $PREV ]] && rm -f "$PREV"
+  PREV="$STATE/.prev-$CUR_B.json"
+  write_prev_snapshot "$PREV" "$FIRST_USE_RESUME"
+  run_agy_once "$CUR_CODE" "$CUR_B" "$PROMPT" "$PREV" "$FIRST_USE_RESUME" "${EXTRA[@]}"
+  [[ $conv != "?" && -n $conv ]] && CUR_CONV=$conv
+
+  # 单批模式下若不符合自动审核条件，保持原行为直接结束
+  if [[ $ROLE == worker || $NO_REVIEW == 1 || $REVIEWER_TOOL == boss || $asked == 1 || $rc != 0 ]]; then
+    if (( ! IS_MULTI )); then
+      exit $rc
+    fi
+    # 多批模式下：不审核且成功且没提问就记录并继续；否则停在这批
+    if (( rc == 0 && asked == 0 )) && [[ $NO_REVIEW == 1 || $REVIEWER_TOOL == boss ]]; then
+      BATCH_VERDICT=pass
+      print -r -- "final_verdict=pass" >> "$RUNS/$ORIG_CODE.rec"
+      print -r -- "fix_rounds=0" >> "$RUNS/$ORIG_CODE.rec"
+      python3 -I - "$MULTI_FILE" "$ORIG_CODE" "$ORIG_B" "$CUR_B" "$BASE_REV" "$BATCH_VERDICT" "0" "$CHAIN_START" "0" "0" "" "0" "${CHAIN_CODES[@]}" <<'PY'
+import json, sys, time
+mf, orig_c, orig_b, cur_b, base_r, verdict, rnd, st, fail, ask, rf, sug = sys.argv[1:13]
+codes = sys.argv[13:]
+rec = {
+    "orig_code": orig_c, "orig_b": orig_b, "cur_b": cur_b, "base_rev": base_r,
+    "verdict": verdict, "rounds": int(rnd), "start": int(st), "end": int(time.time()),
+    "failed": fail == "1", "asked": ask == "1", "rev_file": rf, "suggest": int(sug or 0),
+    "codes": codes, "no_review": True,
+}
+with open(mf, "a", encoding="utf-8") as f:
+    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+PY
+      continue
+    fi
+    BATCH_VERDICT=ask
+    (( rc != 0 )) && BATCH_VERDICT=error
+    (( asked == 1 )) && BATCH_VERDICT=asked
+    STOPPED_AT=$ORIG_B
+    if (( asked == 1 )); then
+      STOP_REASON="等待回答（$ASKF）"
+    elif (( ${net_exhausted:-0} )); then
+      STOP_REASON="$net_reason"
+    elif [[ -n ${quota_hhmm:-} ]]; then
+      STOP_REASON="触发限流，约 $quota_hhmm 恢复"
+    else
+      STOP_REASON="运行出错（exit=$rc）"
+    fi
+    STOP_REMAIN=("${REMAIN_BATCHES[@]}")
+    FINAL_EXIT=$rc
+    print -r -- "final_verdict=$BATCH_VERDICT" >> "$RUNS/$ORIG_CODE.rec"
+    print -r -- "fix_rounds=0" >> "$RUNS/$ORIG_CODE.rec"
+    python3 -I - "$MULTI_FILE" "$ORIG_CODE" "$ORIG_B" "$CUR_B" "$BASE_REV" "$BATCH_VERDICT" "0" "$CHAIN_START" "$(( rc != 0 ? 1 : 0 ))" "$asked" "" "0" "${CHAIN_CODES[@]}" <<'PY'
+import json, sys, time
+mf, orig_c, orig_b, cur_b, base_r, verdict, rnd, st, fail, ask, rf, sug = sys.argv[1:13]
+codes = sys.argv[13:]
+rec = {
+    "orig_code": orig_c, "orig_b": orig_b, "cur_b": cur_b, "base_rev": base_r,
+    "verdict": verdict, "rounds": int(rnd), "start": int(st), "end": int(time.time()),
+    "failed": fail == "1", "asked": ask == "1", "rev_file": rf, "suggest": int(sug or 0),
+    "codes": codes,
+}
+with open(mf, "a", encoding="utf-8") as f:
+    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+PY
+    break
+  fi
+
+  # 在同一个脱离出去的进程里自动跑审核和返工闭环
+  round=0
+  FINAL_VERDICT=ask
+  LAST_REVIEW_FILE=""
+  LAST_REVIEW_REV=""
+  LAST_SUGGEST_COUNT=0
+  chain_failed=0
+
+  while true; do
+    print -r -- "review_state=running" >> "$RUNS/$CUR_CODE.rec"
+    rev_args=("$CUR_B" --parent-code "$CUR_CODE" --inline)
+    [[ -n $BASE_REV ]] && rev_args+=(--base "$BASE_REV")
+    [[ -n $LAST_REVIEW_REV ]] && rev_args+=(--prev-review-rev "$LAST_REVIEW_REV")
+    [[ -n $LAST_REVIEW_FILE && -f $LAST_REVIEW_FILE ]] && rev_args+=(--prev-review "$LAST_REVIEW_FILE")
+    if (( IS_MULTI )); then
+      AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" >/dev/null 2>&1 || true
+    else
+      AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" || true
+    fi
+    print -r -- "review_state=done" >> "$RUNS/$CUR_CODE.rec"
+
+    if grep -q '^stopped=' "$RUNS/$CUR_CODE.rec" 2>/dev/null; then
+      FINAL_EXIT=130
+      exit 130
+    fi
+
+    rev_code=$(sed -n 's/^review_code=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+    rev_verdict=$(sed -n 's/^review_verdict=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+    LAST_REVIEW_FILE=$(sed -n 's/^review_file=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+    LAST_REVIEW_REV=$(sed -n 's/^review_rev=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+    LAST_SUGGEST_COUNT=$(sed -n 's/^review_suggestions=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+    [[ -n $LAST_SUGGEST_COUNT ]] || LAST_SUGGEST_COUNT=0
+    [[ -n $rev_code ]] && CHAIN_CODES+=("$rev_code")
+    [[ -n $rev_verdict ]] || rev_verdict=ask
+
+    if [[ $rev_verdict == pass ]]; then
+      FINAL_VERDICT=pass
+      REWORK_NOTE=$(python3 -I "$SKILL/scripts/rework.py" passed "$STATE" "$ORIG_B")
+      break
+    fi
+    if [[ $rev_verdict == ask ]]; then
+      FINAL_VERDICT=ask
+      break
+    fi
+    # 先照审核意见改；还没好就重新出方案、换个做法；再不行收口交给老板。全程不等人
+    REWORK_STEP=$(python3 -I "$SKILL/scripts/rework.py" next "$STATE" "$FIX_ROUNDS" "$FIX_TOTAL" "$ORIG_B" "$LAST_REVIEW_FILE")
+    # 轮数按账本数；再看一眼 round，账本写不进去时也停得下来
+    if (( round > FIX_ROUNDS )) || [[ $REWORK_STEP != (fix|replan) ]]; then
+      FINAL_VERDICT=rework_limit
+      [[ $REWORK_STEP == *$'\n'* ]] && REWORK_NOTE=${REWORK_STEP#*$'\n'}
+      print -r -- "review_verdict=rework_limit" >> "$RUNS/$CUR_CODE.rec"
+      break
+    fi
+
+    round=$((round + 1))
+    NEXT_B="${ORIG_B}-fix${round}"
+    if [[ -e $STATE/$NEXT_B.json ]]; then
+      NEXT_B="${ORIG_B}-fix${round}-$(date +%H%M%S)"
+    fi
+    NEXT_BRIEF="$STATE/$NEXT_B.md"
+    NEXT_CONV=$CUR_CONV
+    [[ $NEXT_CONV == "?" ]] && NEXT_CONV=""
+    FIX_TITLE=${TITLE:-$ORIG_B}
+    PLAN_FILE=()
+    if [[ $REWORK_STEP == replan ]]; then
+      # 开新会话做，免得被前几轮的思路带着走。出不了方案也照样换，由干活的自己重新查原因
+      NEXT_CONV=""
+      FIX_TITLE="换个做法，$FIX_TITLE"
+      PLAN_NAME=$(python3 -I "$SKILL/scripts/rework.py" plan-brief "$STATE" "$ORIG_B" "$LAST_REVIEW_FILE")
+      print -r -- "review_state=running" >> "$RUNS/$CUR_CODE.rec"
+      AGY_STATE="$STATE" zsh "$SKILL/scripts/plan.sh" "$PLAN_NAME" --inline --parent-code "$CUR_CODE" >/dev/null 2>&1 \
+        && [[ -s $STATE/$PLAN_NAME.plan.md ]] && PLAN_FILE=("$STATE/$PLAN_NAME.plan.md")
+      print -r -- "review_state=done" >> "$RUNS/$CUR_CODE.rec"
+      if grep -q '^stopped=' "$RUNS/$CUR_CODE.rec" 2>/dev/null; then
+        FINAL_EXIT=130
+        exit 130
+      fi
+      PLAN_CODE=$(sed -n 's/^plan_code=//p' "$RUNS/$CUR_CODE.rec" | tail -1)
+      [[ -n $PLAN_CODE ]] && CHAIN_CODES+=("$PLAN_CODE")
+    fi
+    python3 -I "$SKILL/scripts/rework.py" brief "$STATE" "$ORIG_B" "$NEXT_B" "$REWORK_STEP" "$LAST_REVIEW_FILE" "${PLAN_FILE[@]}"
+    if [[ ! -s $NEXT_BRIEF ]]; then
+      FINAL_VERDICT=ask
+      break
+    fi
+
+    NEXT_CODE=$(new_code a)
+    now_fix=$(date +%s)
+    FIX_TITLE="返工第 ${round} 轮：$FIX_TITLE"
+    # 先清空上一节点 queue= 并建完下一节点登记（pid=$$，复用同一个 out 文件），再写 next=
+    (( ${#REMAIN_BATCHES[@]} > 0 )) && print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
+    for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
+      "batch=$NEXT_B" "title=$FIX_TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
+      "start=$now_fix" "run=$now_fix" "model=$MODEL" "effort=$EFFORT" "base=$BASE_REV" \
+      "fix_of=$ORIG_CODE" "fix_round=$round" "resume=$NEXT_CONV" "conv=$NEXT_CONV" \
+      "pid=$$" "out=$OUT_FILE"; do
+      print -r -- "$kv" >> "$RUNS/$NEXT_CODE.rec"
+    done
+    (( ${#REMAIN_BATCHES[@]} > 0 )) && print -r -- "queue=${(j:,:)REMAIN_BATCHES}" >> "$RUNS/$NEXT_CODE.rec"
+    print -r -- "next=$NEXT_CODE" >> "$RUNS/$CUR_CODE.rec"
+
+    CUR_CODE=$NEXT_CODE
+    CUR_B=$NEXT_B
+    CHAIN_CODES+=("$CUR_CODE")
+
+    FIX_PROMPT=$(build_batch_prompt "$CUR_B" "$NEXT_BRIEF" "$NEXT_CONV" "")
+    EXTRA=()
+    [[ -n $NEXT_CONV ]] && EXTRA=(--conversation "$NEXT_CONV")
+
+    rm -f "$PREV"
+    PREV="$STATE/.prev-$CUR_B.json"
+    write_prev_snapshot "$PREV" "$NEXT_CONV"
+    warn=""
+    run_agy_once "$CUR_CODE" "$CUR_B" "$FIX_PROMPT" "$PREV" "$NEXT_CONV" "${EXTRA[@]}"
+    [[ $conv != "?" && -n $conv ]] && CUR_CONV=$conv
+    if (( rc != 0 )); then
+      FINAL_VERDICT=ask
+      chain_failed=1
+      break
+    fi
+    if (( asked == 1 )); then
+      FINAL_VERDICT=ask
+      break
+    fi
+  done
+
+  if (( ! IS_MULTI )); then
+    BOSS_HINT=""
+    if [[ -f $SKILL/scripts/boss_info.py ]]; then
+      BOSS_HINT=$(python3 -I "$SKILL/scripts/boss_info.py" context-hint "$BOSS_CONTEXT" 2>/dev/null || true)
+    fi
+    [[ -n $REWORK_NOTE ]] && BOSS_HINT=$REWORK_NOTE$'\n'$BOSS_HINT
+
+python3 -I - "$RUNS" "$STATE" "$ROOT" "$BASE_REV" "$ORIG_CODE" "$CUR_B" "$LAST_REVIEW_FILE" "$FINAL_VERDICT" "$round" "$CHAIN_START" "$chain_failed" "$BOSS_HINT" "${CHAIN_CODES[@]}" <<'PY'
+import os, re, subprocess, sys, time
+
+runs, state, root, base_rev, orig_code, cur_b, rev_file, verdict, round_s, start_s, failed_s, boss_hint = sys.argv[1:13]
+codes = sys.argv[13:]
+elapsed = max(0, int(time.time()) - int(start_s))
+m, s = divmod(elapsed, 60)
+dur = f"{m}m{s}s" if m else f"{s}s"
+
+total_tok = 0
+unknown_tok = False
+suggest_n = 0
+for c in codes:
+    p = os.path.join(runs, f"{c}.rec")
+    tok_s = ""
+    try:
+        with open(p, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("tokens="):
+                    tok_s = line.split("=", 1)[1].strip()
+                elif line.startswith("review_suggestions="):
+                    sv = line.split("=", 1)[1].strip()
+                    if sv.isdigit():
+                        suggest_n = int(sv)
+    except OSError:
+        continue
+    if tok_s.isdigit():
+        total_tok += int(tok_s)
+    else:
+        unknown_tok = True
+tok_label = f"{total_tok}+（部分未知）" if unknown_tok and total_tok else (str(total_tok) if total_tok else "?")
+
+changed_count = "未知"
+if base_rev:
+    p = subprocess.run(["git", "-C", root, "diff", "--name-only", f"{base_rev}..HEAD"], capture_output=True, text=True)
+    if p.returncode == 0:
+        files = [x.strip() for x in p.stdout.splitlines() if x.strip()]
+        changed_count = str(len(files))
+
+out_path = os.path.join(state, f"{cur_b}.out.md")
+out_text = ""
+if os.path.exists(out_path):
+    try:
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            out_text = f.read()
+    except OSError:
+        out_text = ""
+
+tests_info = "见汇报"
+for line in out_text.splitlines():
+    st = line.strip()
+    if re.search(r"(Ran \d+ tests?|\d+\s+passed|通过.*测试|测试.*通过|OK$)", st):
+        tests_info = st[:100]
+        break
+
+user_change = "见汇报"
+_FIXED_HEADING_RE = re.compile(
+    r"^(?:\*\*)?(?:做完了哪几项|做了什么|改动汇总|完成情况|完成清单|提交(?:信息)?|测试结果|验证结果|截图目录[^：:]*|截图里看到的明显问题|没做完或拿不准的地方[^：:]*|风险|汇报)(?:\*\*)?[：:]?\s*$"
+)
+for line in out_text.splitlines():
+    st = line.strip()
+    if not st or st.startswith("#") or st.startswith("```"):
+        continue
+    if st.startswith(("---", "===", "|")):
+        continue
+    st_no_num = re.sub(r"^(?:[-*+•]|\d+[\.、\)])\s*", "", st).strip()
+    if not st_no_num:
+        continue
+    if _FIXED_HEADING_RE.match(st_no_num):
+        continue
+    st_clean = re.sub(r"^(?:\*\*)?(?:做完了哪几项|做了什么|改动汇总|完成情况|结论)(?:\*\*)?[：:]\s*", "", st_no_num).strip()
+    if not st_clean or _FIXED_HEADING_RE.match(st_clean):
+        continue
+    user_change = st_clean[:100]
+    break
+
+shots = []
+img_re = re.compile(r"[^\s`'\"()\[\],;<>]+\.(?:png|jpg|jpeg|webp)", re.IGNORECASE)
+for match in img_re.finditer(out_text):
+    val = match.group(0)
+    if val not in shots:
+        shots.append(val)
+    if len(shots) >= 3:
+        break
+
+boss_items = []
+_SECTION_STOP_RE = re.compile(
+    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
+)
+if rev_file and os.path.exists(rev_file):
+    try:
+        with open(rev_file, encoding="utf-8", errors="replace") as f:
+            rlines = f.read().splitlines()
+    except OSError:
+        rlines = []
+    in_boss = False
+    for line in rlines:
+        st = line.strip()
+        if not in_boss:
+            if re.match(r"^(?:\*\*)?需要老板看(?:\*\*)?[：:]?", st):
+                in_boss = True
+                rest = re.sub(r"^(?:\*\*)?需要老板看(?:\*\*)?[：:]?\s*", "", st).strip()
+                if rest:
+                    if rest.lstrip("-* ").strip() == "无":
+                        break
+                    boss_items.append(rest[:120])
+            continue
+        if not st:
+            if boss_items:
+                break
+            continue
+        if _SECTION_STOP_RE.match(st) or st.startswith("---"):
+            break
+        if re.match(r"^[-*•]\s*(?:\*\*)?(?:核验依据|审核依据|结论|必须改|证据)(?:\*\*)?[：:]", st):
+            break
+        cleaned = re.sub(r"^[-*•]\s*", "", st).strip()
+        if not boss_items and cleaned == "无":
+            boss_items = []
+            break
+        boss_items.append(st[:120])
+
+verdict_map = {
+    "pass": "通过",
+    "rework_limit": "返工已达上限",
+    "ask": "问老板",
+}
+res_label = "返工出错" if failed_s == "1" else verdict_map.get(verdict, "问老板")
+sug_suffix = f"；另有 {suggest_n} 条建议" if suggest_n > 0 else ""
+
+lines = [
+    "--- 自动审核闭环结论 ---",
+    f"结果：{res_label}（返工 {round_s} 轮）{sug_suffix}",
+    f"用时与 token：{dur}，合计 token={tok_label}（链：{' -> '.join(codes)}）",
+    f"改了几个文件：{changed_count}",
+    f"测试：{tests_info}",
+    f"用户能看到的变化：{user_change}",
+]
+if boss_items and not (len(boss_items) == 1 and boss_items[0].lstrip("- ").strip() == "无"):
+    lines.append("需要老板看：")
+    tail_reserve = 3 + (1 if shots else 0) + len(boss_hint.strip().splitlines())
+    max_boss = max(1, 20 - len(lines) - tail_reserve)
+    for item in boss_items[:max_boss]:
+        lines.append(item if item.startswith("-") else f"- {item}")
+else:
+    lines.append("需要老板看：无")
+
+if shots:
+    lines.append("截图：" + ", ".join(shots))
+lines.append(f"汇报：{out_path}")
+if rev_file:
+    lines.append(f"审核：{rev_file}")
+if boss_hint.strip():
+    lines.extend(x.strip() for x in boss_hint.strip().splitlines() if x.strip())
+
+if len(lines) > 20:
+    lines = lines[:17] + lines[-3:]
+sys.stdout.write("\n".join(lines[:20]) + "\n")
+sys.stdout.flush()
+PY
+
+    print -r -- "final_verdict=$FINAL_VERDICT" >> "$RUNS/$ORIG_CODE.rec"
+    print -r -- "fix_rounds=$round" >> "$RUNS/$ORIG_CODE.rec"
+    if (( chain_failed )); then
+      exit $rc
+    fi
+    exit 0
+  fi
+
+  # 多批模式：记录本批摘要，仅在 通过 且未出错未提问 时继续下一批
+  print -r -- "final_verdict=$FINAL_VERDICT" >> "$RUNS/$ORIG_CODE.rec"
+  print -r -- "fix_rounds=$round" >> "$RUNS/$ORIG_CODE.rec"
+  python3 -I - "$MULTI_FILE" "$ORIG_CODE" "$ORIG_B" "$CUR_B" "$BASE_REV" "$FINAL_VERDICT" "$round" "$CHAIN_START" "$chain_failed" "$asked" "$LAST_REVIEW_FILE" "$LAST_SUGGEST_COUNT" "${CHAIN_CODES[@]}" <<'PY'
+import json, sys, time
+mf, orig_c, orig_b, cur_b, base_r, verdict, rnd, st, fail, ask, rf, sug = sys.argv[1:13]
+codes = sys.argv[13:]
+rec = {
+    "orig_code": orig_c, "orig_b": orig_b, "cur_b": cur_b, "base_rev": base_r,
+    "verdict": verdict, "rounds": int(rnd), "start": int(st), "end": int(time.time()),
+    "failed": fail == "1", "asked": ask == "1", "rev_file": rf, "suggest": int(sug or 0),
+    "codes": codes,
+}
+with open(mf, "a", encoding="utf-8") as f:
+    f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+PY
+
+  if [[ $FINAL_VERDICT != pass ]] || (( chain_failed || asked )); then
+    STOPPED_AT=$ORIG_B
+    if (( asked )); then
+      STOP_REASON="等待回答（$STATE/$CUR_B.ask.md）"
+    elif (( chain_failed )); then
+      if (( ${net_exhausted:-0} )); then
+        STOP_REASON="$net_reason"
+      else
+        STOP_REASON="返工出错（exit=$rc）"
+      fi
+      FINAL_EXIT=$rc
+    elif [[ $FINAL_VERDICT == rework_limit ]]; then
+      STOP_REASON="返工已达上限（${round} 轮）"
+    else
+      STOP_REASON="问老板"
+    fi
+    STOP_REMAIN=("${REMAIN_BATCHES[@]}")
+    break
+  fi
+done
+
+# 输出多批最终结论：前面通过的每批压成最多 4 行，最后一批给完整结论，总共不超过 30 行
+BOSS_HINT=""
+if [[ -f $SKILL/scripts/boss_info.py ]]; then
+  BOSS_HINT=$(python3 -I "$SKILL/scripts/boss_info.py" context-hint "$BOSS_CONTEXT" 2>/dev/null || true)
+fi
+[[ -n $REWORK_NOTE ]] && BOSS_HINT=$REWORK_NOTE$'\n'$BOSS_HINT
+
+NO_REV_FLAG=""
+(( NO_REVIEW )) && NO_REV_FLAG=" --no-review"
+NEXT_CMD=""
+if [[ -n $STOPPED_AT && ${#STOP_REMAIN[@]} -gt 0 ]]; then
+  if [[ $STOP_REASON == 等待回答* ]]; then
+    NEXT_CMD="先回答 ${STOPPED_AT}（agy-run.sh ${STOPPED_AT} --answer${NO_REV_FLAG}），再跑：agy-run.sh ${(j: :)STOP_REMAIN} --resume ${STOPPED_AT}${NO_REV_FLAG}"
+  else
+    NEXT_CMD="agy-run.sh ${(j: :)STOP_REMAIN} --resume ${STOPPED_AT}${NO_REV_FLAG}"
+  fi
+elif [[ -n $STOPPED_AT && $STOP_REASON == 等待回答* ]]; then
+  NEXT_CMD="agy-run.sh ${STOPPED_AT} --answer${NO_REV_FLAG}"
+fi
+
+python3 -I - "$RUNS" "$STATE" "$ROOT" "$MULTI_FILE" "$STOPPED_AT" "$STOP_REASON" "$NEXT_CMD" "$BOSS_HINT" "${STOP_REMAIN[@]}" <<'PY'
+import json, os, re, subprocess, sys
+
+runs, state, root, mf, stopped_at, stop_reason, next_cmd, boss_hint = sys.argv[1:9]
+stop_remain = sys.argv[9:]
+
+items = []
+if os.path.exists(mf):
+    with open(mf, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                items.append(json.loads(line))
+
+_FIXED_HEADING_RE = re.compile(
+    r"^(?:\*\*)?(?:做完了哪几项|做了什么|改动汇总|完成情况|完成清单|提交(?:信息)?|测试结果|验证结果|截图目录[^：:]*|截图里看到的明显问题|没做完或拿不准的地方[^：:]*|风险|汇报)(?:\*\*)?[：:]?\s*$"
+)
+_SECTION_STOP_RE = re.compile(
+    r"^(?:#{1,6}\s+|(?:\*\*)?(?:结论|档位|必须改|需要老板看|建议(?:（不返工）|\(不返工\))?|核验依据|审核依据|证据|检查结果|说明|备注|补充|总结|风险)(?:\*\*)?[：:]|(?:-\s*)?(?:\*\*)?(?:核验依据|审核依据|检查结果|结论|必须改|证据)(?:\*\*)?[：:]\s*$)"
+)
+verdict_map = {
+    "pass": "通过",
+    "rework_limit": "返工已达上限",
+    "ask": "问老板",
+    "error": "出错",
+    "asked": "等回答",
+}
+
+def summarize(it):
+    dur_s = max(0, int(it["end"]) - int(it["start"]))
+    m, s = divmod(dur_s, 60)
+    dur = f"{m}m{s}s" if m else f"{s}s"
+    total_tok = 0
+    unknown = False
+    sug = int(it.get("suggest") or 0)
+    for c in it.get("codes") or []:
+        tok_s = ""
+        try:
+            with open(os.path.join(runs, f"{c}.rec"), encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("tokens="):
+                        tok_s = line.split("=", 1)[1].strip()
+                    elif line.startswith("review_suggestions="):
+                        sv = line.split("=", 1)[1].strip()
+                        if sv.isdigit():
+                            sug = int(sv)
+        except OSError:
+            continue
+        if tok_s.isdigit():
+            total_tok += int(tok_s)
+        else:
+            unknown = True
+    tok_label = f"{total_tok}+" if unknown and total_tok else (str(total_tok) if total_tok else "?")
+    changed = "未知"
+    if it.get("base_rev"):
+        p = subprocess.run(["git", "-C", root, "diff", "--name-only", f"{it['base_rev']}..HEAD"], capture_output=True, text=True)
+        if p.returncode == 0:
+            changed = str(len([x for x in p.stdout.splitlines() if x.strip()]))
+    out_path = os.path.join(state, f"{it['cur_b']}.out.md")
+    out_text = open(out_path, encoding="utf-8", errors="replace").read() if os.path.exists(out_path) else ""
+    tests_info = "见汇报"
+    for line in out_text.splitlines():
+        st = line.strip()
+        if re.search(r"(Ran \d+ tests?|\d+\s+passed|通过.*测试|测试.*通过|OK$)", st):
+            tests_info = st[:80]
+            break
+    user_change = "见汇报"
+    for line in out_text.splitlines():
+        st = line.strip()
+        if not st or st.startswith(("#", "```", "---", "===", "|")):
+            continue
+        st_no = re.sub(r"^(?:[-*+•]|\d+[\.、\)])\s*", "", st).strip()
+        if not st_no or _FIXED_HEADING_RE.match(st_no):
+            continue
+        st_cl = re.sub(r"^(?:\*\*)?(?:做完了哪几项|做了什么|改动汇总|完成情况|结论)(?:\*\*)?[：:]\s*", "", st_no).strip()
+        if not st_cl or _FIXED_HEADING_RE.match(st_cl):
+            continue
+        user_change = st_cl[:90]
+        break
+    shots = []
+    for match in re.finditer(r"[^\s`'\"()\[\],;<>]+\.(?:png|jpg|jpeg|webp)", out_text, re.IGNORECASE):
+        if match.group(0) not in shots:
+            shots.append(match.group(0))
+        if len(shots) >= 3:
+            break
+    boss_items = []
+    rf = it.get("rev_file") or ""
+    if rf and os.path.exists(rf):
+        in_boss = False
+        for line in open(rf, encoding="utf-8", errors="replace").read().splitlines():
+            st = line.strip()
+            if not in_boss:
+                if re.match(r"^(?:\*\*)?需要老板看(?:\*\*)?[：:]?", st):
+                    in_boss = True
+                    rest = re.sub(r"^(?:\*\*)?需要老板看(?:\*\*)?[：:]?\s*", "", st).strip()
+                    if rest:
+                        if rest.lstrip("-* ").strip() == "无":
+                            break
+                        boss_items.append(rest[:100])
+                continue
+            if not st:
+                if boss_items:
+                    break
+                continue
+            if _SECTION_STOP_RE.match(st) or st.startswith("---"):
+                break
+            cleaned = re.sub(r"^[-*•]\s*", "", st).strip()
+            if not boss_items and cleaned == "无":
+                boss_items = []
+                break
+            boss_items.append(st[:100])
+    res_label = "返工出错" if it.get("failed") and it.get("verdict") != "error" else verdict_map.get(it.get("verdict"), "问老板")
+    if it.get("no_review") and it.get("verdict") == "pass":
+        res_label = "完成（未审核）"
+    return {
+        "dur": dur, "tok": tok_label, "sug": sug, "changed": changed,
+        "tests": tests_info, "change": user_change, "shots": shots,
+        "boss": boss_items, "out": out_path, "rf": rf, "label": res_label,
+    }
+
+head_word = f"中途停在 {stopped_at}" if stopped_at else f"全部完成（{len(items)} 批）"
+lines = [f"--- 连续派批结论：{head_word} ---"]
+
+# 前面通过的每批最多 4 行（各自独立成行，不截断汇报路径）
+for it in items[:-1]:
+    info = summarize(it)
+    sug_s = f"；另有 {info['sug']} 条建议" if info["sug"] > 0 else ""
+    lines.append(f"[{it['orig_b']}] {it['orig_code']} {info['label']}（返工 {it['rounds']} 轮，{info['dur']}，token={info['tok']}）{sug_s}")
+    lines.append(f"  变化：{info['change']}")
+    lines.append(f"  测试：{info['tests'][:70]}")
+    lines.append(f"  汇报：{info['out']}")
+
+# 最后一批给完整结论
+if items:
+    last = items[-1]
+    info = summarize(last)
+    sug_s = f"；另有 {info['sug']} 条建议" if info["sug"] > 0 else ""
+    lines.append(f"[{last['orig_b']}] 结果：{info['label']}（返工 {last['rounds']} 轮）{sug_s}")
+    lines.append(f"用时与 token：{info['dur']}，合计 token={info['tok']}（链：{' -> '.join(last['codes'])}）")
+    lines.append(f"改了几个文件：{info['changed']}")
+    lines.append(f"测试：{info['tests']}")
+    lines.append(f"用户能看到的变化：{info['change']}")
+    if info["boss"]:
+        lines.append("需要老板看：")
+        for bi_txt in info["boss"][:3]:
+            lines.append(bi_txt if bi_txt.startswith("-") else f"- {bi_txt}")
+    else:
+        lines.append("需要老板看：无")
+    if info["shots"]:
+        lines.append("截图：" + ", ".join(info["shots"]))
+    lines.append(f"汇报：{info['out']}")
+    if info["rf"]:
+        lines.append(f"审核：{info['rf']}")
+
+tail = []
+if stopped_at:
+    tail.append(f"停在：{stopped_at}（{stop_reason}）")
+    if stop_remain:
+        tail.append(f"还剩：{', '.join(stop_remain)}")
+    if next_cmd:
+        tail.append(f"接着跑：{next_cmd}")
+if boss_hint.strip():
+    tail.extend(x.strip() for x in boss_hint.strip().splitlines() if x.strip())
+
+# 硬性保证总行数 <= 30，优先保留开头标题、停靠/续跑提示和结尾提示
+max_total = 30
+if len(lines) + len(tail) > max_total:
+    keep_head = max(1, max_total - len(tail) - 1)
+    lines = lines[:keep_head] + ["...（前批摘要已压缩）"]
+final_lines = lines + tail
+sys.stdout.write("\n".join(final_lines[:max_total]) + "\n")
+sys.stdout.flush()
+PY
+
+exit $FINAL_EXIT
+}

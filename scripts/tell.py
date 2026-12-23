@@ -1,0 +1,150 @@
+"""/agy 插话（tell）：给某个 agy 留话，它做完手上这一项、提交后会看到。
+提供不打印的 send_message 函数供 agyctl 复用。
+用法：tell.sh <编号> <内容…>；内容也可以从标准输入给。
+哪个会话都能用：内容追加到它的插话文件（<状态目录>/<批次>.inbox.md），标明时间和来自哪个会话，不覆盖别人的插话。
+回答提问、续接和验收仍由派它的会话做。"""
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import i18n  # noqa: E402
+import session  # noqa: E402
+
+
+def send_message(code, text, who=None, source=None, home=None, lang="en"):
+    """给某个在跑的 agy 追加插话，不打印。返回 ok、exit_code、message/error。"""
+    cur_lang = i18n.resolve_lang(lang)
+    code = (code or "").strip().lower()
+    if not re.fullmatch(r"[ac]\d+", code):
+        err = (
+            i18n.t("cli.err.usage", cur_lang, usage="agyctl tell <id> <message>")
+            if cur_lang == "zh"
+            else "Usage: tell.sh <id> <message> (e.g. a12; run agyctl list)"
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 2,
+            "error": err,
+        }
+    text = (text or "").strip()
+    if not text:
+        err = i18n.t("cli.tell.empty", cur_lang) if cur_lang == "zh" else "Message is empty."
+        return {"ok": False, "code": code, "exit_code": 2, "error": err}
+    if code.startswith("c"):
+        err = (
+            i18n.t("cli.tell.readonly", cur_lang, code=code)
+            if cur_lang == "zh"
+            else f"{code} is a read-only planner run and does not accept messages."
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 2,
+            "error": err,
+        }
+    base = home or session.HOME
+    r = session.load(os.path.join(base, "runs", code + ".rec"))
+    if not r:
+        err = (
+            i18n.t("cli.tell.not_found", cur_lang, code=code)
+            if cur_lang == "zh"
+            else f"{code} not found (records older than 7 days are pruned; run agyctl list)."
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 1,
+            "error": err,
+        }
+    if "end" in r:
+        err = (
+            i18n.t("cli.tell.finished", cur_lang, code=code)
+            if cur_lang == "zh"
+            else f"{code} has already finished; message will not be read. Resume it to continue."
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 1,
+            "error": err,
+        }
+    if r.get("pid") and not session.alive(r["pid"]):
+        err = (
+            i18n.t("cli.tell.gone", cur_lang, code=code)
+            if cur_lang == "zh"
+            else f"{code} process is gone; message will not be read."
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 1,
+            "error": err,
+        }
+    state, batch = r.get("state", ""), r.get("batch", "")
+    if not batch or not os.path.isdir(state):
+        err = (
+            i18n.t("cli.tell.incomplete", cur_lang, code=code)
+            if cur_lang == "zh"
+            else f"{code} record is incomplete; inbox path not found."
+        )
+        return {
+            "ok": False,
+            "code": code,
+            "exit_code": 1,
+            "error": err,
+        }
+    me = session.who() if who is None else who
+    if source:
+        src = source
+    elif me.get("sid"):
+        src = session.source_label(me)
+    else:
+        src = "terminal"
+    inbox = os.path.join(state, batch + ".inbox.md")
+    with open(inbox, "a", encoding="utf-8") as f:
+        f.write(f"\n## {time.strftime('%m-%d %H:%M')} from {src}\n\n{text}\n")
+    queued = bool(r.get("pid") and "run" not in r)
+    if cur_lang == "zh":
+        msg = i18n.t("cli.tell.sent_queued" if queued else "cli.tell.sent", cur_lang, code=code)
+    else:
+        msg = (
+            f"Sent to {code} (queued): will be read after it starts and commits its current item."
+            if queued
+            else f"Sent to {code}: will be read after its current item and commit."
+        )
+    same_group = r.get("group") == me.get("group")
+    note = "" if same_group else "Note: started by another group; replies, resume, and review belong to that session."
+    return {
+        "ok": True,
+        "code": code,
+        "queued": queued,
+        "same_group": same_group,
+        "inbox": inbox,
+        "message": msg,
+        "note": note,
+    }
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    while args and args[0].strip().lower() == "tell":
+        args.pop(0)
+    code = args[0] if args else ""
+    text = " ".join(args[1:]).strip()
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read().strip()
+    res = send_message(code, text)
+    if not res["ok"]:
+        print(res["error"])
+        return res["exit_code"]
+    print(res["message"])
+    if res["note"]:
+        print(res["note"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

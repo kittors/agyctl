@@ -1,0 +1,188 @@
+"""stream.py 与 agy-run.sh 汇报提取测试：最后一条消息 >= 80 字只写最后一条，否则写全部。"""
+import json
+import os
+import subprocess
+import sys
+import unittest
+
+from tests import helpers
+
+SCRIPTS = helpers.SCRIPTS_DIR
+STREAM_PY = os.path.join(SCRIPTS, "stream.py")
+AGY_RUN_SH = os.path.join(SCRIPTS, "agy-run.sh")
+
+
+def _extract_out_md_snippet():
+    with open(AGY_RUN_SH, encoding="utf-8") as f:
+        text = f.read()
+    marker = "summary=$(python3 -I - \"$STATE/$run_batch.json\" \"$STATE/$run_batch.out.md\" \"$run_prev\" <<'PY'\n"
+    idx = text.index(marker) + len(marker)
+    end = text.index("\nPY\n", idx)
+    return text[idx:end]
+
+
+class StreamAndReportTest(unittest.TestCase):
+    def setUp(self):
+        self.home = helpers.make_temp_dir("agy-stream-home-")
+        self.runs = os.path.join(self.home, "runs")
+        os.makedirs(self.runs, exist_ok=True)
+        self.out_json = os.path.join(self.home, "batch.json")
+        self.out_md = os.path.join(self.home, "batch.out.md")
+        self.prev_json = os.path.join(self.home, "prev.json")
+
+    def tearDown(self):
+        helpers.rmtree_safe(self.home)
+
+    def _run_stream(self, events):
+        payload = "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n"
+        r = subprocess.run(
+            ["python3", "-I", STREAM_PY, self.out_json, self.runs, "a1"],
+            input=payload, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.out_json, encoding="utf-8") as f:
+            return json.load(f)
+
+    def _run_extract(self):
+        code = _extract_out_md_snippet()
+        r = subprocess.run(
+            ["python3", "-I", "-", self.out_json, self.out_md, self.prev_json],
+            input=code, capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.out_md, encoding="utf-8") as f:
+            return f.read()
+
+    def test_describe_strips_shell_and_records_targets(self):
+        sys.path.insert(0, SCRIPTS)
+        import stream as _stream  # noqa: E402
+        # 四条真实命令原文（验证剥外壳、去环境变量口令、挑主命令、python3 -c）
+        c1 = 'cd /repo && agy-heavy env TEST_DATABASE_URL="postgres://u:s3cr3t@h/db" FOO=1 go test ./internal/app/...'
+        c2 = 'git status --short && git add a.go && PATH="$(go env GOROOT)/bin:$PATH" git commit -m "fix"'
+        c3 = 'set -o pipefail; PATH="$(GOWORK=off go env GOROOT)/bin:$PATH" agy-heavy env TOKEN=s3cr3t go test -count=1 ./... | tail -n 20'
+        c4 = 'python3 -c " import csv\nprint(1)"'
+        _, d1 = _stream.describe({"tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": c1}}})
+        _, d2 = _stream.describe({"tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": c2}}})
+        _, d3 = _stream.describe({"tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": c3}}})
+        _, d4 = _stream.describe({"tool_name": "run_command", "tool_info": {"parameters": {"CommandLine": c4}}})
+        self.assertEqual(d1, "$ go test ./internal/app/...")
+        self.assertNotIn("s3cr3t", d1)
+        self.assertEqual(d2, "$ git commit")
+        self.assertEqual(d3, "$ go test ./...")
+        self.assertNotIn("s3cr3t", d3)
+        self.assertEqual(d4, "$ python3 -c")
+        # 搜索类记查询词，批量编辑类记文件名，run_checks 记检查名
+        _, ds = _stream.describe({"tool_name": "mcp_agy-fast_fast_batch_search", "tool_info": {"parameters": {"queries": [{"pattern": "handle_event"}, {"pattern": "clock"}]}}})
+        self.assertEqual(ds, "mcp_agy-fast_fast_batch_search handle_event (+1)")
+        _, de = _stream.describe({"tool_name": "mcp_agy-fast_fast_apply_edits", "tool_info": {"parameters": {"edits": [{"path": "/a/undo.go"}, {"path": "/a/b.go"}, {"path": "/a/c.go"}]}}})
+        self.assertEqual(de, "mcp_agy-fast_fast_apply_edits undo.go (+2)")
+        _, dc = _stream.describe({"tool_name": "mcp_agy-fast_fast_run_checks", "tool_info": {"parameters": {"commands": [{"name": "lint"}, {"command": "pytest -q"}]}}})
+        self.assertEqual(dc, "mcp_agy-fast_fast_run_checks lint (+1)")
+
+    def test_stream_cli_invocation_writes_cleaned_steps(self):
+        events = [
+            {"event": "init", "conversation_id": "conv-cli"},
+            {"event": "step_update", "step_update": {
+                "step_index": 2, "step_type": "tool", "state": "ACTIVE", "tool_name": "run_command",
+                "tool_info": {"name": "run_command", "parameters": {"CommandLine": 'cd /repo && agy-heavy env SECRET=s3cr3t go test ./internal/app'}},
+            }},
+            {"event": "step_update", "step_update": {
+                "step_index": 2, "step_type": "tool", "state": "DONE", "tool_name": "run_command",
+                "duration_seconds": 3.0, "tool_info": {"name": "run_command", "output": "ok ./internal/app 0.5s"},
+            }},
+            {"event": "step_update", "step_update": {
+                "step_index": 4, "step_type": "tool", "state": "ACTIVE", "tool_name": "mcp_agy-fast_fast_apply_edits",
+                "tool_info": {"name": "mcp_agy-fast_fast_apply_edits", "parameters": {"edits": [{"path": "/x/a.go"}, {"path": "/x/b.go"}]}},
+            }},
+            {"event": "step_update", "step_update": {
+                "step_index": 4, "step_type": "tool", "state": "DONE", "tool_name": "mcp_agy-fast_fast_apply_edits",
+                "tool_info": {"name": "mcp_agy-fast_fast_apply_edits", "output": "ok"},
+            }},
+            {"event": "result", "result": {"status": "SUCCESS", "response": "done"}},
+        ]
+        res = self._run_stream(events)
+        self.assertEqual(res["status"], "SUCCESS")
+        with open(os.path.join(self.runs, "a1.steps"), encoding="utf-8") as f:
+            rows = [json.loads(line) for line in f if line.strip()]
+        self.assertEqual(rows[0]["d"], "$ go test ./internal/app")
+        self.assertNotIn("s3cr3t", json.dumps(rows, ensure_ascii=False))
+        self.assertEqual(rows[2]["d"], "mcp_agy-fast_fast_apply_edits a.go (+1)")
+
+    def test_failed_step_counts_as_finished(self):
+        tool = {"step_index": 4, "step_type": "tool", "tool_name": "run_command",
+                "tool_info": {"name": "run_command", "parameters": {"CommandLine": "pnpm lint"}}}
+        failed = dict(tool, state="ERROR", duration_seconds=2.2)
+        failed["tool_info"] = dict(tool["tool_info"], error={"type": "TOOL_ERROR", "message": "permission denied\nmore"})
+        self._run_stream([
+            {"event": "init", "conversation_id": "conv-1"},
+            {"event": "step_update", "step_update": dict(tool, state="ACTIVE")},
+            {"event": "step_update", "step_update": failed},
+            {"event": "result", "result": {"status": "SUCCESS", "response": ""}},
+        ])
+        merged = {}
+        with open(os.path.join(self.runs, "a1.steps"), encoding="utf-8") as f:
+            for line in f:
+                merged.update(json.loads(line))
+        self.assertIn("e", merged)
+        self.assertEqual((merged["o"], merged["s"], merged["x"]), ("permission denied", 2, 1))
+        sys.path.insert(0, SCRIPTS)
+        import i18n
+        zh = i18n.humanize_step_detail(merged, "zh")
+        self.assertIn("没成功，2 秒", zh)
+        self.assertNotIn("正在", zh)
+        self.assertIn("(failed, 2s)", i18n.humanize_step_detail(merged, "en"))
+
+    def test_last_message_long_writes_only_last(self):
+        final_msg = "这是最终完整汇报。" + "已经完成功能实现、补充单元测试并核验全部界面截图与边界情况，没有发现遗留问题。" * 2
+        self.assertGreaterEqual(len(final_msg), 80)
+        events = [
+            {"event": "init", "conversation_id": "conv-123"},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1, "state": "DONE", "text": "等待 lint 结果…"}},
+            {"event": "step_update", "step_update": {"step_type": "thinking", "step_index": 2, "state": "DONE", "text": "内部思考不应覆盖"}},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 3, "state": "ACTIVE", "delta": final_msg[:20]}},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 3, "state": "DONE", "delta": final_msg[20:]}},
+            {"event": "result", "result": {"conversation_id": "conv-123", "status": "SUCCESS", "response": "等待 lint 结果…\n" + final_msg, "usage": {"total_tokens": 500}}},
+        ]
+        res = self._run_stream(events)
+        self.assertEqual(res["last_response"], final_msg)
+        out = self._run_extract()
+        self.assertEqual(out, final_msg)
+        self.assertNotIn("等待 lint", out)
+        self.assertNotIn("内部思考", out)
+
+    def test_last_message_short_or_empty_falls_back_to_full(self):
+        full_resp = "过程话 1\n过程话 2\n短结尾"
+        events = [
+            {"event": "init", "conversation_id": "conv-456"},
+            {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1, "state": "DONE", "text": "短结尾"}},
+            {"event": "result", "result": {"conversation_id": "conv-456", "status": "SUCCESS", "response": full_resp, "usage": {"total_tokens": 100}}},
+        ]
+        self._run_stream(events)
+        self.assertEqual(self._run_extract(), full_resp)
+
+        # 空的或无 last_response 也写全部
+        with open(self.out_json, "w", encoding="utf-8") as f:
+            json.dump({"conversation_id": "conv-789", "status": "SUCCESS", "response": full_resp}, f)
+        self.assertEqual(self._run_extract(), full_resp)
+        with open(self.out_json, "w", encoding="utf-8") as f:
+            json.dump({"conversation_id": "conv-789", "status": "SUCCESS", "response": full_resp, "last_response": "   "}, f)
+        self.assertEqual(self._run_extract(), full_resp)
+
+    def test_checkpoint_records_compact_once_per_step(self):
+        self._run_stream([
+            {"event": "init", "conversation_id": "conv-cmp"},
+            {"event": "step_update", "step_update": {"step_type": "checkpoint", "step_index": 9, "state": "ACTIVE"}},
+            {"event": "step_update", "step_update": {"step_type": "checkpoint", "step_index": 9, "state": "DONE"}},
+            {"event": "step_update", "step_update": {"step_type": "checkpoint", "step_index": 9, "state": "DONE"}},
+            {"event": "step_update", "step_update": {"step_type": "checkpoint", "step_index": 16, "state": "DONE"}},
+            {"event": "result", "result": {"conversation_id": "conv-cmp", "status": "SUCCESS", "response": "ok"}},
+        ])
+        with open(os.path.join(self.runs, "a1.rec"), encoding="utf-8") as f:
+            compacts = [ln.strip() for ln in f if ln.startswith("compact=")]
+        self.assertEqual(len(compacts), 2)
+        for c in compacts:
+            self.assertRegex(c, r"^compact=\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()

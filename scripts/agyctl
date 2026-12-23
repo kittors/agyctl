@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""agyctl：在终端里查看和管理 agy、codex 的命令行工具。
+
+能从任何目录、经软链接调用，按自身真实路径定位同目录模块。
+不带参数：在交互终端里打开全屏 TUI；非交互时显示全机概览。
+用法：
+  agyctl                         交互终端打开 TUI，否则显示全机概览
+  agyctl tui                     打开全屏 TUI（需交互终端）
+  agyctl status [编号|组编号]     全机概览，或看某次运行 / 某组的详情
+  agyctl list                    列出所有组
+  agyctl tell <编号> <内容>       给在跑的 agy 插话（来源标成「终端」）
+  agyctl stop <编号> [-y]        停掉在跑的 agy 或 codex（连同分身）
+  agyctl wait <编号>             接着等某个 agy 或 codex
+  agyctl prio <编号> high|normal 设置任务优先级（连同分身）
+  agyctl boss                    按 boss 设置在当前目录打开老板工具
+  agyctl log <编号> [-f]         查看最近步骤和日志，-f 跟着刷新到结束
+  agyctl config                  显示各项设置的生效值和来源（仓库外只看全机设置）
+  agyctl set <项> <值>           写全机设置（支持友好名或变量名）
+  agyctl unset <项>              移除全机设置里的某一项
+  agyctl help | -h | --help      显示用法
+"""
+import os
+import re
+import sys
+import time
+
+# 经软链接调用时按真实路径找同目录模块
+SCRIPTS_DIR = os.path.dirname(os.path.realpath(__file__))
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+import activity  # noqa: E402
+import boss_info  # noqa: E402
+import gate  # noqa: E402
+import i18n  # noqa: E402
+import palette  # noqa: E402
+import session  # noqa: E402
+import settings  # noqa: E402
+import status  # noqa: E402
+import stop  # noqa: E402
+import tell  # noqa: E402
+import watch  # noqa: E402
+
+
+def _t_or(key, lang, en_text, zh_text, **kwargs):
+    try:
+        val = i18n.t(key, lang, **kwargs)
+    except KeyError:
+        val = key
+    if val == key:
+        tpl = zh_text if lang == "zh" else en_text
+        return tpl.format(**kwargs) if kwargs else tpl
+    return val
+
+
+def _usage_text(lang=None, max_w=None):
+    cur_lang = i18n.resolve_lang(lang)
+    t = lambda k, **kw: i18n.t(k, cur_lang, **kw)
+    clip = lambda s: i18n.truncate_width(s, max_w) if max_w is not None else s
+    cmds_view = [
+        ("agyctl", t("cli.help.cmd_none")),
+        ("agyctl tui", t("cli.help.cmd_tui")),
+        ("agyctl status [id|group]", t("cli.help.cmd_status")),
+        ("agyctl list", t("cli.help.cmd_list")),
+        ("agyctl log <id> [-f]", t("cli.help.cmd_log")),
+    ]
+    cmds_manage = [
+        ("agyctl tell <id> <msg>", t("cli.help.cmd_tell")),
+        ("agyctl stop <id> [-y]", t("cli.help.cmd_stop")),
+        ("agyctl wait <id>", t("cli.help.cmd_wait")),
+        ("agyctl prio <id> high|normal", _t_or(
+            "cli.help.cmd_prio", cur_lang,
+            "Set task priority (and its forks)",
+            "设置任务优先级（连同分身）",
+        )),
+        ("agyctl boss", _t_or(
+            "cli.help.cmd_boss", cur_lang,
+            "Open the configured boss tool here",
+            "在当前目录打开老板工具",
+        )),
+    ]
+    cmds_cfg = [
+        ("agyctl config", t("cli.help.cmd_config")),
+        ("agyctl set [<key> <val>]", t("cli.help.cmd_set")),
+        ("agyctl unset <key>", t("cli.help.cmd_unset")),
+        ("agyctl help", t("cli.help.cmd_help")),
+    ]
+    all_cmds = cmds_view + cmds_manage + cmds_cfg
+    cmd_w = max(i18n.display_width(c) for c, _ in all_cmds) + 2
+    if max_w is not None and cmd_w + 18 > max_w:
+        cmd_w = max(12, min(cmd_w, max_w // 2))
+    lines = [clip(t("cli.help.title")), ""]
+    for title_key, rows in (
+        ("cli.help.sec_view", cmds_view),
+        ("cli.help.sec_manage", cmds_manage),
+        ("cli.help.sec_config", cmds_cfg),
+    ):
+        lines.append(clip(t(title_key)))
+        for cmd, desc in rows:
+            lines.append(clip(f"  {i18n.pad_width(cmd, cmd_w)}{desc}"))
+        lines.append("")
+    lines.append(clip(t("cli.help.sec_env")))
+    pairs = [f"{s['alias']} / {s['key']}" for s in settings.SPECS]
+    left_w = max(i18n.display_width(p) for p in pairs[0::2]) + 3 if pairs else 0
+    right_w = max((i18n.display_width(p) for p in pairs[1::2]), default=0)
+    two_col = max_w is None or (2 + left_w + right_w <= max_w)
+    if two_col:
+        for i in range(0, len(pairs), 2):
+            left = i18n.pad_width(pairs[i], left_w)
+            right = pairs[i + 1] if i + 1 < len(pairs) else ""
+            lines.append(clip(f"  {left}{right}".rstrip()))
+    else:
+        for p in pairs:
+            lines.append(clip(f"  {p}"))
+    return "\n".join(lines)
+
+
+def _err(msg, code=1):
+    print(msg, file=sys.stderr)
+    return code
+
+
+def _print_options(opts, lang=None):
+    if opts:
+        print(i18n.t("cli.err.options", lang, opts=", ".join(str(x) for x in opts)), file=sys.stderr)
+
+
+def _cmd_overview():
+    lang = i18n.resolve_lang()
+    cols = status.term_cols()
+    data = status.global_overview(cleanup=False)
+    print(status.format_global_overview(data, lang=lang, max_w=cols))
+    return 0
+
+
+def _cmd_status(args):
+    lang = i18n.resolve_lang()
+    cols = status.term_cols()
+    if not args:
+        return _cmd_overview()
+    target = args[0].strip()
+    if len(args) > 1:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl status [id|group]"), 2)
+    res = status.lookup(target, who=status.TERMINAL_WHO, cleanup=False, lang=lang)
+    if not res["ok"]:
+        return _err(res["error"], 1)
+    if res["type"] == "run":
+        print(status.format_detail(
+            res["run"], res["runs"], now=res["now"],
+            sessions=res["sessions"], who=res["who"], lang=lang, max_w=cols,
+        ))
+    else:
+        print(status.format_group(
+            res["gid"], res["runs"], limit=10, now=res["now"],
+            sessions=res["sessions"], who=res["who"], lang=lang, max_w=cols,
+        ))
+        print(status.format_footer(res["footer"], lang=lang, max_w=cols))
+    return 0
+
+
+def _cmd_list(args):
+    lang = i18n.resolve_lang()
+    cols = status.term_cols()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl list"), 2)
+    data = status.list_groups(who=status.TERMINAL_WHO, cleanup=False)
+    print(status.format_list(data, lang=lang, max_w=cols))
+    return 0
+
+
+def _cmd_tell(args):
+    lang = i18n.resolve_lang()
+    if not args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl tell <id> <message>"), 2)
+    code = args[0].strip()
+    text = " ".join(args[1:]).strip()
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read().strip()
+    res = tell.send_message(code, text, who=status.TERMINAL_WHO, source="terminal", lang=lang)
+    if not res["ok"]:
+        return _err(res["error"], res["exit_code"])
+    print(res["message"])
+    return 0
+
+
+def _cmd_stop(args):
+    lang = i18n.resolve_lang()
+    yes = False
+    rest = []
+    for a in args:
+        if a in ("-y", "--yes"):
+            yes = True
+        elif a.startswith("-"):
+            msg = i18n.t("cli.err.unknown_opt", lang, opt=a) + "\n" + i18n.t("cli.err.usage", lang, usage="agyctl stop <id> [-y]")
+            return _err(msg, 2)
+        else:
+            rest.append(a)
+    if len(rest) != 1:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl stop <id> [-y]"), 2)
+    code = rest[0].strip().lower()
+    if not re.fullmatch(r"[acq]\d+", code):
+        return _err(i18n.t("cli.err.bad_id", lang, id=rest[0]), 2)
+    info = stop.describe_target(code, lang=lang)
+    if not info["ok"]:
+        return _err(info["error"], 1 if info.get("already_stopped") else info["exit_code"])
+    r = info["run"]
+    label_batch = r.get("title") or r.get("batch", "?") if r.get("kind") == "ask" else r.get("batch", "?")
+    print(i18n.t("cli.stop.summary", lang, code=code, batch=label_batch, proj=r.get("proj", "?"), elapsed=info["elapsed_text"]))
+    if info["workers"]:
+        names = ", ".join(f"{k['code']} ({k.get('name', '?')})" for k in info["workers"])
+        print(i18n.t("cli.stop.with_forks", lang, names=names))
+    if not yes:
+        if not sys.stdin.isatty():
+            return _err(i18n.t("cli.err.need_yes", lang), 2)
+        try:
+            ans = input(i18n.t("cli.stop.prompt", lang)).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print("\n" + i18n.t("cli.stop.canceled", lang))
+            return 0
+        if ans not in ("y", "yes"):
+            print(i18n.t("cli.stop.canceled", lang))
+            return 0
+    res = stop.stop_run(code, lang=lang)
+    if not res["ok"]:
+        return _err(res["error"], 1 if res.get("already_stopped") else res["exit_code"])
+    for line in res["lines"]:
+        print(line)
+    return 0
+
+
+def _cmd_wait(args):
+    lang = i18n.resolve_lang()
+    if len(args) != 1:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl wait <id>"), 2)
+    code = args[0].strip().lower()
+    if not re.fullmatch(r"[acq]\d+", code):
+        return _err(i18n.t("cli.err.bad_id", lang, id=args[0]), 2)
+    try:
+        return watch.wait_run(code, again=True, err_stream=sys.stderr, lang=lang)
+    except KeyboardInterrupt:
+        print()
+        return 0
+
+
+def _cmd_prio(args):
+    lang = i18n.resolve_lang()
+    if len(args) != 2:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl prio <id> high|normal"), 2)
+    code = args[0].strip().lower()
+    if not re.fullmatch(r"[ac]\d+", code):
+        return _err(i18n.t("cli.err.bad_id", lang, id=args[0]), 2)
+    prio = args[1].strip().lower()
+    if prio not in boss_info.PRIO_VALUES:
+        return _err(_t_or(
+            "cli.err.invalid_prio", lang,
+            "Invalid priority: {prio} (expected high|normal)",
+            "优先级不对：{prio}（只能填 high 或 normal）",
+            prio=args[1],
+        ), 2)
+    res = boss_info.set_prio(code, prio)
+    if not res["ok"]:
+        return _err(res["error"], int(res.get("exit_code", 1)))
+    if res["children"]:
+        kids = ", ".join(res["children"])
+        msg = _t_or(
+            "cli.prio.updated_with_children", lang,
+            "Priority set: {code} -> {prio} (forks: {kids})",
+            "已设为 {prio}：{code}（同步分身：{kids}）",
+            code=res["code"], prio=res["prio"], kids=kids,
+        )
+    else:
+        msg = _t_or(
+            "cli.prio.updated", lang,
+            "Priority set: {code} -> {prio}",
+            "已设为 {prio}：{code}",
+            code=res["code"], prio=res["prio"],
+        )
+    print(msg)
+    return 0
+
+
+def _cmd_boss(args):
+    lang = i18n.resolve_lang()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl boss"), 2)
+    res = boss_info.open_boss_cmd(cwd=os.getcwd(), lang=lang)
+    if not res["ok"]:
+        return _err(res.get("error", "Unsupported boss setting"), 1)
+    if res["tool"] == "auto" or not res["cmd"]:
+        print(res["message"])
+        return 0
+    if os.environ.get("AGY_BOSS_DRY_RUN") == "1":
+        print(" ".join(res["cmd"]))
+        return 0
+    cmd = res["cmd"]
+    try:
+        os.execvp(cmd[0], cmd)
+    except OSError as e:
+        return _err(_t_or(
+            "cli.err.exec_boss", lang,
+            "Failed to launch {tool}: {err}",
+            "没能打开 {tool}：{err}",
+            tool=cmd[0], err=e,
+        ), 1)
+
+
+def _ansi_palette():
+    use = sys.stdout.isatty() and (not os.environ.get("NO_COLOR")) and (os.environ.get("TERM") or "").lower() != "dumb"
+    if not use:
+        return None
+    fgbg = os.environ.get("COLORFGBG") or ""
+    light = False
+    if ";" in fgbg:
+        bg_part = fgbg.rsplit(";", 1)[-1].strip()
+        if bg_part.isdigit():
+            bg = int(bg_part)
+            light = bg in (7, 15) or bg >= 195
+    return palette.ansi_palette(light=light)
+
+
+def _paint(text, style, pal):
+    if not pal or not text:
+        return text
+    code = pal.get(style, "")
+    return f"{code}{text}\x1b[0m" if code else text
+
+
+def _format_cli_step_widths(infos, max_w, lang):
+    dw = i18n.display_width
+    act_w = 2 if lang == "zh" else 4
+    ts_w = 8
+    dur_w = min(18, max([dw(x.get("dur_text", "")) for x in infos if x.get("dur_text")] + [4]))
+    res_w = min(18, max([dw(x.get("result", "")) for x in infos if x.get("result")] + [0]))
+    show_ts = max_w >= 42
+    show_res = res_w > 0 and max_w >= 60
+    fixed = (ts_w + 2 if show_ts else 0) + act_w + 2 + 2 + dur_w
+    if show_res:
+        rem = max_w - fixed - (2 + res_w)
+        if rem < 12:
+            res_w -= min(res_w, 12 - rem)
+            if res_w < 6:
+                res_w = 0
+                show_res = False
+    return {"show_ts": show_ts, "ts_w": ts_w, "act_w": act_w, "show_res": show_res, "res_w": res_w, "dur_w": dur_w}
+
+
+def _format_cli_step_line(info, widths, max_w, pal):
+    dw = i18n.display_width
+    pad = i18n.pad_width
+    parts = []
+    used = 0
+    if widths["show_ts"]:
+        ts_p = pad(info.get("ts", ""), widths["ts_w"])
+        parts.append(_paint(ts_p, "dim", pal))
+        used += widths["ts_w"] + 2
+    act_p = pad(info.get("action", ""), widths["act_w"])
+    act_s = _paint(act_p, info.get("action_style", "dim"), pal)
+    right_need = widths["dur_w"] + (2 + widths["res_w"] if (widths["show_res"] and widths["res_w"] > 0) else 0)
+    target_w = max(0, max_w - used - widths["act_w"] - 2 - 2 - right_need)
+    tgt_p = pad(info.get("target", ""), target_w)
+    tgt_s = _paint(tgt_p, info.get("target_style", "normal"), pal)
+    segs = ([parts[0]] if parts else []) + [act_s, tgt_s]
+    if widths["show_res"] and widths["res_w"] > 0:
+        res_p = pad(info.get("result", ""), widths["res_w"])
+        segs.append(_paint(res_p, info.get("result_style", "dim"), pal))
+    dur_p = pad(info.get("dur_text", ""), widths["dur_w"], align="right")
+    segs.append(_paint(dur_p, info.get("dur_style", "dim"), pal))
+    line = "  ".join(segs)
+    return line if pal else i18n.truncate_width(line, max(max_w, dw(line)))
+
+
+def _cmd_log(args):
+    lang = i18n.resolve_lang()
+    follow = False
+    rest = []
+    for a in args:
+        if a in ("-f", "--follow"):
+            follow = True
+        elif a.startswith("-"):
+            msg = i18n.t("cli.err.unknown_opt", lang, opt=a) + "\n" + i18n.t("cli.err.usage", lang, usage="agyctl log <id> [-f]")
+            return _err(msg, 2)
+        else:
+            rest.append(a)
+    if len(rest) != 1:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl log <id> [-f]"), 2)
+    code = rest[0].strip().lower()
+    if not re.fullmatch(r"[acq]\d+", code):
+        return _err(i18n.t("cli.err.bad_id", lang, id=rest[0]), 2)
+    snap = watch.read_log_snapshot(code, step_limit=None, tail_lines=120, lang=lang)
+    if not snap["ok"]:
+        return _err(snap["error"], 2)
+    r = snap["run"]
+    pal = _ansi_palette()
+    cols = status.term_cols()
+    all_steps = list(snap["steps"] or [])
+    summary = i18n.step_summary_text(all_steps, lang) if all_steps else ""
+    log_batch = r.get("title") or r.get("batch", "?") if r.get("kind") == "ask" else r.get("batch", "?")
+    head = i18n.t("cli.log.head", lang, code=code, batch=log_batch, proj=r.get("proj", "?"))
+    if summary:
+        print(_paint(head, "bold", pal) + "  " + _paint(summary, "dim", pal))
+    else:
+        print(_paint(head, "bold", pal))
+    now = time.time()
+    infos = [i18n.parse_step_row(s, now=now, lang=lang) for s in all_steps]
+    widths = _format_cli_step_widths(infos, cols, lang)
+    if infos:
+        for info in infos:
+            print(_format_cli_step_line(info, widths, cols, pal))
+    else:
+        print(_paint(i18n.t("cli.log.steps_none", lang), "dim", pal))
+    extra = watch.filter_extra_log_lines(snap["log_lines"])
+    extra_printed = bool(extra)
+    if extra:
+        print()
+        print(_paint(i18n.t("cli.log.extra", lang), "bold_dim", pal))
+        for ln in extra:
+            print(_paint(ln, "dim", pal))
+    log_path = snap["log_path"]
+    sys.stdout.flush()
+    if not follow or snap["done"]:
+        return 0
+    try:
+        poll = float(os.environ.get("AGY_POLL") or 1.0)
+        if poll <= 0:
+            poll = 1.0
+    except ValueError:
+        poll = 1.0
+    pos = snap["log_pos"]
+    seen_steps = {str(s.get("i")): ("e" in s) for s in all_steps}
+    try:
+        while True:
+            time.sleep(poll)
+            cur_now = time.time()
+            for s in activity.steps(code):
+                idx = str(s.get("i"))
+                finished = "e" in s
+                if idx not in seen_steps or (finished and not seen_steps[idx]):
+                    info = i18n.parse_step_row(s, now=cur_now, lang=lang)
+                    print(_format_cli_step_line(info, widths, cols, pal), flush=True)
+                    seen_steps[idx] = finished
+            cur = session.load(activity.rec_path(code))
+            done = ("end" in cur) or not session.alive(cur.get("pid", ""))
+            if log_path:
+                try:
+                    with open(log_path, "rb") as f:
+                        f.seek(pos)
+                        data = f.read()
+                    if not done:
+                        data = data[: data.rfind(b"\n") + 1]
+                    if data:
+                        new_extra = watch.filter_extra_log_lines(data.decode("utf-8", "replace").splitlines())
+                        pos += len(data)
+                        if new_extra:
+                            if not extra_printed:
+                                print()
+                                print(_paint(i18n.t("cli.log.extra", lang), "bold_dim", pal), flush=True)
+                                extra_printed = True
+                            for ln in new_extra:
+                                print(_paint(ln, "dim", pal), flush=True)
+                except OSError:
+                    pass
+            if done:
+                return 0
+    except KeyboardInterrupt:
+        return 0
+
+
+def _fit_config_desc(base_desc, src_note, width):
+    dw = i18n.display_width
+    if width <= 0:
+        return ""
+    full = base_desc + src_note
+    if dw(full) <= width:
+        return full
+    if src_note and dw(src_note) + 2 <= width:
+        return i18n.truncate_width(base_desc, width - dw(src_note)) + src_note
+    return i18n.truncate_width(full, width)
+
+
+def _cmd_config(args):
+    lang = i18n.resolve_lang()
+    cols = status.term_cols()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl config"), 2)
+    res = settings.resolve_all(require_repo=False)
+    if not res["ok"]:
+        return _err(res["error"], 2)
+    if not res["root"]:
+        print(i18n.truncate_width(i18n.t("cli.config.outside", lang), cols))
+    if res.get("warning"):
+        print(i18n.t("cli.config.warn", lang, msg=res["warning"]), file=sys.stderr)
+    hdr_key = i18n.t("cli.config.hdr_key", lang)
+    hdr_val = i18n.t("cli.config.hdr_val", lang)
+    hdr_desc = i18n.t("cli.config.hdr_desc", lang)
+    mode_key, mode_T = gate.current_mode()
+    rows = []
+    for item in res["items"]:
+        mark = "*" if item["source"] != "default" else ""
+        val_disp = item["value"]
+        if item["value"] == "auto":
+            if item["alias"] == "solo-wait":
+                sec = int(round(gate.current_solo_wait()))
+                actual = f"{sec} 秒" if lang == "zh" else f"{sec}s"
+                val_disp = i18n.t("cli.config.auto_val", lang, val=actual)
+            elif item["alias"] == "mem-floor":
+                pct = int(round(mode_T["r"] * 100))
+                val_disp = i18n.t("cli.config.auto_val", lang, val=f"{pct}%")
+            elif item["alias"] == "cpu-floor":
+                pct = int(round(mode_T["cpu_idle"] * 100))
+                val_disp = i18n.t("cli.config.auto_val", lang, val=f"{pct}%")
+        val_txt = val_disp + mark
+        src_note = ""
+        if item["source"] == "project":
+            src = i18n.t("cli.config.src_project", lang)
+            src_note = f"（{src}）" if lang == "zh" else f" ({src})"
+        elif item["source"] == "env":
+            src = i18n.t("cli.config.src_env", lang)
+            src_note = f"（{src}）" if lang == "zh" else f" ({src})"
+        desc_key = f"set.desc_cli.{item['alias']}"
+        base_desc = _t_or(desc_key, lang, item["desc"], item["desc"])
+        rows.append((item["alias"], val_txt, base_desc, src_note))
+    dw = i18n.display_width
+    gap = 2
+    key_w = max([dw(hdr_key)] + [dw(r[0]) for r in rows])
+    raw_val_w = max([dw(hdr_val)] + [dw(r[1]) for r in rows])
+    min_desc = 18 if cols >= 60 else 8
+    max_val_w = max(8, cols - key_w - gap - gap - min_desc)
+    val_w = min(raw_val_w, max_val_w)
+    desc_w = max(4, cols - key_w - gap - val_w - gap)
+    max_desc_raw = max([dw(hdr_desc)] + [dw(r[2] + r[3]) for r in rows])
+    rule_w = min(cols, key_w + gap + val_w + gap + min(desc_w, max_desc_raw))
+    print(i18n.truncate_width(
+        f"{i18n.pad_width(hdr_key, key_w)}  {i18n.pad_width(hdr_val, val_w)}  {i18n.truncate_width(hdr_desc, desc_w)}",
+        cols,
+    ))
+    print("─" * rule_w)
+    for alias, val_txt, base_desc, src_note in rows:
+        desc_txt = _fit_config_desc(base_desc, src_note, desc_w)
+        line = f"{i18n.pad_width(alias, key_w)}  {i18n.pad_width(val_txt, val_w)}  {desc_txt}"
+        print(i18n.truncate_width(line.rstrip(), cols))
+    footnote = i18n.t("cli.config.footnote_repo" if res["root"] else "cli.config.footnote_global", lang)
+    print(i18n.truncate_width(footnote, cols))
+    return 0
+
+
+def _cmd_set(args):
+    lang = i18n.resolve_lang()
+    if not args and sys.stdin.isatty() and sys.stdout.isatty():
+        import tui  # noqa: E402
+        return tui.run_tui(initial_tab="settings")
+    if len(args) != 2:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl set [<key> <value>]"), 2)
+    name, value = args[0], args[1]
+    res = settings.set_value(name, value)
+    if not res["ok"]:
+        print(i18n.translate_setting_error(res, lang), file=sys.stderr)
+        _print_options(res["options"], lang=lang)
+        return 2 if res["spec"] is None else 1
+    if res["warning"]:
+        print(i18n.t("cli.config.warn", lang, msg=i18n.translate_setting_warning(res, lang)))
+    spec = res["spec"]
+    new_lang = i18n.resolve_lang() if spec["key"] == "AGY_LANG" else lang
+    before = res["before"] if res["before"] is not None else i18n.t("cli.set.unset_default", new_lang, val=spec["default"])
+    print(i18n.t("cli.set.updated", new_lang, alias=spec["alias"], before=before, after=res["after"]))
+    print(i18n.t("cli.set.effect_now" if spec.get("machine") else "cli.set.effect_next", new_lang))
+    return 0
+
+
+def _cmd_unset(args):
+    lang = i18n.resolve_lang()
+    if len(args) != 1:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl unset <key>"), 2)
+    res = settings.unset_value(args[0])
+    if not res["ok"]:
+        print(i18n.translate_setting_error(res, lang), file=sys.stderr)
+        _print_options(res["options"], lang=lang)
+        return 2
+    spec = res["spec"]
+    new_lang = i18n.resolve_lang() if spec["key"] == "AGY_LANG" else lang
+    if not res["removed"]:
+        print(i18n.t("cli.unset.not_set", new_lang, alias=spec["alias"]))
+        return 0
+    print(i18n.t("cli.unset.done", new_lang, alias=spec["alias"], before=res["before"], val=spec["default"]))
+    print(i18n.t("cli.set.effect_now" if spec.get("machine") else "cli.set.effect_next", new_lang))
+    return 0
+
+
+def _cmd_tui(args):
+    lang = i18n.resolve_lang()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl tui"), 2)
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return _err(i18n.t("cli.err.need_tty_tui", lang), 2)
+    import tui  # noqa: E402
+    return tui.run_tui()
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args:
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            return _cmd_tui([])
+        return _cmd_overview()
+    sub, rest = args[0], args[1:]
+    cols = status.term_cols()
+    if sub in ("help", "-h", "--help"):
+        print(_usage_text(max_w=cols))
+        return 0
+    handlers = {
+        "tui": _cmd_tui,
+        "status": _cmd_status,
+        "list": _cmd_list,
+        "tell": _cmd_tell,
+        "stop": _cmd_stop,
+        "wait": _cmd_wait,
+        "prio": _cmd_prio,
+        "boss": _cmd_boss,
+        "log": _cmd_log,
+        "config": _cmd_config,
+        "set": _cmd_set,
+        "unset": _cmd_unset,
+    }
+    fn = handlers.get(sub)
+    if fn is None:
+        lang = i18n.resolve_lang()
+        return _err(i18n.t("cli.err.unknown_cmd", lang, cmd=sub) + "\n\n" + _usage_text(lang, max_w=cols), 2)
+    return fn(rest)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
