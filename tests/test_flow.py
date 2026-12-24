@@ -161,6 +161,10 @@ def _cleanup_mcp():
         if _p.poll() is None:
             _p.kill()
 atexit.register(_cleanup_mcp)
+if wmode == "check_fails" and prompt.startswith("交活前自查"):
+    print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
+    sys.stderr.write("cannot open the session\\n")
+    sys.exit(1)
 if wmode == "net_once" and n == 1:
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     sys.stderr.write('AGY_ERROR: {{"status":"UNAVAILABLE","retryable":true,"short_error":"no such host"}}\\n')
@@ -394,7 +398,7 @@ class FlowTest(unittest.TestCase):
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-pass"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "checked"}),
-            capture_output=True, text=True, timeout=45,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         tail = _tail_section(r.stdout)
@@ -422,7 +426,7 @@ class FlowTest(unittest.TestCase):
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-rw"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "rework_once"}),
-            capture_output=True, text=True, timeout=90,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         tail = _tail_section(r.stdout)
@@ -484,7 +488,7 @@ class FlowTest(unittest.TestCase):
     def _run_batches(self, *args, **env):
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), *args],
-            cwd=self.repo, env=self._env(env), capture_output=True, text=True, timeout=90,
+            cwd=self.repo, env=self._env(env), capture_output=True, text=True, timeout=120,
         )
 
     def _write_ledger(self, *batches):
@@ -622,7 +626,7 @@ class FlowTest(unittest.TestCase):
             r = subprocess.run(
                 ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), name],
                 cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": mode}),
-                capture_output=True, text=True, timeout=90,
+                capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(r.returncode, 0, f"{mode}: {r.stdout}{r.stderr}")
             tail = _tail_section(r.stdout)
@@ -638,7 +642,7 @@ class FlowTest(unittest.TestCase):
         r_long = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-long"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "long_review"}),
-            capture_output=True, text=True, timeout=45,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r_long.returncode, 0, r_long.stdout + r_long.stderr)
         with open(os.path.join(self.state, "b-long.review.md"), encoding="utf-8") as f:
@@ -650,7 +654,7 @@ class FlowTest(unittest.TestCase):
         self._write_brief("b-nr")
         r1 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-nr", "--no-review"],
-            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         self.assertNotIn("自动审核闭环结论", r1.stdout)
@@ -659,7 +663,7 @@ class FlowTest(unittest.TestCase):
         self._write_brief("b-boss")
         r2 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-boss"],
-            cwd=self.repo, env=self._env({"AGY_REVIEWER": "boss"}), capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=self._env({"AGY_REVIEWER": "boss"}), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertNotIn("自动审核闭环结论", r2.stdout)
@@ -673,7 +677,7 @@ class FlowTest(unittest.TestCase):
             cwd=self.repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         rec_a1_path = os.path.join(self.home, "runs", "a1.rec")
-        deadline = time.time() + 10
+        deadline = time.time() + 120
         while time.time() < deadline:
             r1 = session.load(rec_a1_path)
             if r1.get("pid"):
@@ -682,9 +686,9 @@ class FlowTest(unittest.TestCase):
         self.assertTrue(session.load(rec_a1_path).get("pid"))
         # 模拟老板会话突然关掉：直接杀掉 wait/watch 外壳进程
         proc.send_signal(signal.SIGKILL)
-        proc.wait(timeout=5)
+        proc.wait(timeout=120)
 
-        deadline = time.time() + 60
+        deadline = time.time() + 120
         while time.time() < deadline:
             r1 = session.load(rec_a1_path)
             if r1.get("final_verdict") == "pass":
@@ -707,7 +711,7 @@ class FlowTest(unittest.TestCase):
         rb = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "p"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "boss"}),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rb.returncode, 2)
         self.assertIn("由当前老板会话自己出方案", rb.stdout)
@@ -716,7 +720,7 @@ class FlowTest(unittest.TestCase):
         ra = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "p"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "agy"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.state, "demo-1.md")))
@@ -735,7 +739,7 @@ class FlowTest(unittest.TestCase):
         rx = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "codex-plan.sh"), "pcx"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "codex"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rx.returncode, 0, rx.stdout + rx.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.state, "cx-1.md")))
@@ -750,7 +754,7 @@ class FlowTest(unittest.TestCase):
         rcl = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "pcl"],
             cwd=self.repo, env=self._env({"AGY_PLANNER": "claude"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rcl.returncode, 0, rcl.stdout + rcl.stderr)
         self.assertTrue(os.path.exists(os.path.join(self.state, "cl-1.md")))
@@ -770,7 +774,7 @@ class FlowTest(unittest.TestCase):
                 "FAKE_PLAN_MUTATE_REPO": "1",
                 "FAKE_PLAN_TEXT": "<!-- BATCH: bad-1 -->\n不应生成\n<!-- END BATCH -->\n",
             }),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(rd.returncode, 0)
         self.assertIn("仓库被修改", rd.stdout)
@@ -795,7 +799,7 @@ class FlowTest(unittest.TestCase):
         rb = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "boss"}),
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rb.returncode, 2)
         self.assertIn("由当前老板会话自己审核", rb.stdout)
@@ -804,7 +808,7 @@ class FlowTest(unittest.TestCase):
         rx = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "codex"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rx.returncode, 0, rx.stdout + rx.stderr)
         rec_c = session.load(os.path.join(self.home, "runs", "c1.rec"))
@@ -818,7 +822,7 @@ class FlowTest(unittest.TestCase):
         rm = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-demo"],
             cwd=self.repo, env=self._env({"AGY_REVIEWER": "agy", "FAKE_REVIEW_MUTATE_REPO": "1"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(rm.returncode, 0)
         self.assertIn("仓库被修改", rm.stdout)
@@ -938,7 +942,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(buf2.getvalue(), "line1\nline2\n")
 
         # 3. again=True 从 a20 跳到还在跑的 a21
-        sl = helpers.spawn_sleeper(30)
+        sl = helpers.spawn_sleeper()
         self.addCleanup(helpers.kill_proc, sl)
         o21 = os.path.join(self.home, "o21.out")
         with open(o21, "w", encoding="utf-8") as f:
@@ -958,7 +962,7 @@ class FlowTest(unittest.TestCase):
         t.start()
         buf3 = io.StringIO()
         rc3 = watch.wait_run("a20", again=True, stream=buf3, home=self.home)
-        t.join(timeout=5)
+        t.join(timeout=120)
         self.assertEqual(rc3, 5)
         self.assertIn("a21", buf3.getvalue())
         self.assertIn("done-later", buf3.getvalue())
@@ -1005,7 +1009,7 @@ class FlowTest(unittest.TestCase):
             )
         r = subprocess.run(
             ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "pass", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=10,
+            input=snippet, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("用户能看到的变化：已把问候语从 hi 改为 hello", r.stdout)
@@ -1027,7 +1031,7 @@ class FlowTest(unittest.TestCase):
             )
         r2 = subprocess.run(
             ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "ask", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=10,
+            input=snippet, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("hello.py:2 默认标点是否保留感叹号", r2.stdout)
@@ -1045,7 +1049,7 @@ class FlowTest(unittest.TestCase):
         })
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "plan.sh"), "boss-plan"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rec = session.load(os.path.join(self.home, "runs", "c1.rec"))
@@ -1058,9 +1062,9 @@ class FlowTest(unittest.TestCase):
         import stop as stop_mod
         import tui as tui_mod
 
-        p_lead = helpers.spawn_sleeper(60)
-        p_rev = helpers.spawn_sleeper(60)
-        p_next = helpers.spawn_sleeper(60)
+        p_lead = helpers.spawn_sleeper()
+        p_rev = helpers.spawn_sleeper()
+        p_next = helpers.spawn_sleeper()
         self.addCleanup(helpers.kill_proc, p_lead)
         self.addCleanup(helpers.kill_proc, p_rev)
         self.addCleanup(helpers.kill_proc, p_next)
@@ -1090,7 +1094,7 @@ class FlowTest(unittest.TestCase):
         res = stop_mod.stop_run("a50", home=self.home, timeout=5.0, lang="zh")
         self.assertTrue(res["ok"], res)
         for p in (p_lead, p_rev, p_next):
-            p.wait(timeout=5)
+            p.wait(timeout=120)
         self.assertEqual(session.load(os.path.join(self.home, "runs", "a50.rec")).get("review_state"), "done")
         self.assertIn("end", session.load(os.path.join(self.home, "runs", "c51.rec")))
         self.assertIn("end", session.load(os.path.join(self.home, "runs", "a52.rec")))
@@ -1167,7 +1171,7 @@ class FlowTest(unittest.TestCase):
         rs = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-sug"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "suggest_only_rework"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rs.returncode, 0, rs.stdout + rs.stderr)
         self.assertIn("结论：通过", rs.stdout)
@@ -1197,7 +1201,7 @@ class FlowTest(unittest.TestCase):
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-sug-fix1",
              "--base", "HEAD~2", "--prev-review-rev", rev1, "--prev-review", prev_rev_file],
             cwd=self.repo, env=self._env(),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
         call2 = _read_jsonl(self.agy_rec)[-1]
@@ -1223,7 +1227,7 @@ class FlowTest(unittest.TestCase):
         ru = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-uncommit"],
             cwd=self.repo, env=self._env(),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(ru.returncode, 0, ru.stdout + ru.stderr)
         self.assertIn("结论：通过", ru.stdout)
@@ -1261,7 +1265,7 @@ class FlowTest(unittest.TestCase):
         rb = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-branch"],
             cwd=self.repo, env=self._env(),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
         self.assertIn("结论：通过", rb.stdout)
@@ -1282,7 +1286,7 @@ class FlowTest(unittest.TestCase):
         ra = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "r-aisig"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "rework_always"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
         self.assertIn("结论：返工", ra.stdout)
@@ -1392,7 +1396,7 @@ class FlowTest(unittest.TestCase):
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "m1", "m2", "m3"],
             cwd=self.repo, env=self._env({"FAKE_WORK_COMMIT": "1", "FAKE_REVIEW_MODE": "suggest_only_rework"}),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out_lines = r.stdout.splitlines()
@@ -1414,7 +1418,7 @@ class FlowTest(unittest.TestCase):
         r2 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "nr1", "nr2", "--resume", "m3", "--no-review"],
             cwd=self.repo, env=self._env(),
-            capture_output=True, text=True, timeout=45,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         self.assertLessEqual(len(r2.stdout.splitlines()), 30, r2.stdout)
@@ -1433,7 +1437,7 @@ class FlowTest(unittest.TestCase):
         self._write_brief("used")
         rp = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "dup", "dup", "missing", "used", "--answer"],
-            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=15,
+            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rp.returncode, 2)
         for msg in ("--answer 只能配单批使用", "批次名重复：dup", "缺少批次说明", "missing.md", "批次名 used"):
@@ -1447,7 +1451,7 @@ class FlowTest(unittest.TestCase):
         rm = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "s1", "s2", "s3"],
             cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "ask_on:s2"}),
-            capture_output=True, text=True, timeout=45,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rm.returncode, 0, rm.stdout + rm.stderr)
         self.assertLessEqual(len(rm.stdout.splitlines()), 30, rm.stdout)
@@ -1465,11 +1469,11 @@ class FlowTest(unittest.TestCase):
         before_n = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
         proc = subprocess.Popen(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "st1", "st2"],
-            cwd=self.repo, env=self._env({"FAKE_WORK_SLEEP": "15"}),
+            cwd=self.repo, env=self._env({"FAKE_WORK_SLEEP": "300"}),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         target_code = ""
-        deadline = time.time() + 30
+        deadline = time.time() + 120
         while time.time() < deadline:
             for fn in sorted(os.listdir(os.path.join(self.home, "runs"))):
                 if fn.endswith(".rec") and fn.startswith("a"):
@@ -1482,14 +1486,14 @@ class FlowTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(target_code)
         # 等假 agy 真正落下一条记录，避免在 exec 前就被停掉
-        rec_deadline = time.time() + 10
+        rec_deadline = time.time() + 120
         while time.time() < rec_deadline:
             if len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]) > before_n:
                 break
             time.sleep(0.05)
         sr = stop_mod.stop_run(target_code, home=self.home, timeout=5.0, lang="zh")
         self.assertTrue(sr["ok"], sr)
-        proc.communicate(timeout=10)
+        proc.communicate(timeout=120)
         time.sleep(0.3)
         self.assertFalse(os.path.exists(os.path.join(self.state, "st2.json")))
         after_n = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
@@ -1500,7 +1504,7 @@ class FlowTest(unittest.TestCase):
         self._write_brief("wc-def")
         r1 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "wc-def", "--no-review"],
-            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=self._env(), capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
         c1 = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][-1]
@@ -1511,7 +1515,7 @@ class FlowTest(unittest.TestCase):
         r2 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "wc-off", "--no-review"],
             cwd=self.repo, env=self._env({"AGY_WORKER_CONTEXT": "0", "AGY_CLI_AUTO_COMPACT_OVERRIDE": "99999"}),
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         c2 = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][-1]
@@ -1538,7 +1542,7 @@ class FlowTest(unittest.TestCase):
                 "AGY_NET_CHECK_CMD": probe_cmd,
                 "AGY_NET_POLL": "0.1",
             }),
-            capture_output=True, text=True, timeout=90,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         wcalls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]
@@ -1562,7 +1566,7 @@ class FlowTest(unittest.TestCase):
                 "AGY_NET_CHECK_CMD": "true",
                 "AGY_NET_POLL": "0.1",
             }),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(rl.returncode, 0)
         self.assertIn("断网中断（已自动接 2 次仍失败）", rl.stdout)
@@ -1583,7 +1587,7 @@ class FlowTest(unittest.TestCase):
                 "AGY_NET_CHECK_CMD": "true",
                 "AGY_NET_POLL": "0.1",
             }),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
         self.assertIn("结论：通过", rr.stdout)
@@ -1601,7 +1605,7 @@ class FlowTest(unittest.TestCase):
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "rev-ev"],
             cwd=self.repo,
             env=self._env({"FAKE_REVIEW_MODE": "evidence_only"}),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(re_ev.returncode, 0, re_ev.stdout + re_ev.stderr)
         self.assertNotIn("另有", re_ev.stdout)
@@ -1616,7 +1620,7 @@ class FlowTest(unittest.TestCase):
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "rev-av"],
             cwd=self.repo,
             env=self._env({"FAKE_REVIEW_MODE": "accept_verify_only"}),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(re_av.returncode, 0, re_av.stdout + re_av.stderr)
         self.assertNotIn("另有", re_av.stdout)
@@ -1637,7 +1641,7 @@ class FlowTest(unittest.TestCase):
                 ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), bname],
                 cwd=self.repo,
                 env=self._env({"FAKE_REVIEW_MODE": rmode}),
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(rr_empty.returncode, 0, rr_empty.stdout + rr_empty.stderr)
             self.assertIn("结论：问老板", rr_empty.stdout)
@@ -1711,7 +1715,7 @@ sys.exit(real.returncode)
                 "AGY_NET_CHECK_CMD": "true",
                 "AGY_NET_POLL": "0.1",
             }),
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
@@ -1736,7 +1740,7 @@ sys.exit(real.returncode)
                     "AGY_NET_CHECK_CMD": "true",
                     "AGY_NET_POLL": "0.1",
                 }),
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(r_stale.returncode, 0, f"{mode}: {r_stale.stdout}{r_stale.stderr}")
             stale_calls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][before_stale:]
@@ -1763,7 +1767,7 @@ sys.exit(real.returncode)
                     "AGY_GUARD_POLL": "0.15",
                     "AGY_NET_CHECK_CMD": "true",
                 }),
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(rb.returncode, 0, f"{mode}: {rb.stdout}{rb.stderr}")
             after = len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"])
@@ -1883,7 +1887,7 @@ sys.exit(real.returncode)
                 except Exception:
                     pass
             self.addCleanup(_kill_group)
-            deadline = time.time() + 5
+            deadline = time.time() + 120
             while time.time() < deadline and not os.path.exists(res_file):
                 time.sleep(0.05)
             self.assertTrue(os.path.exists(res_file))
@@ -1993,7 +1997,7 @@ sys.exit(real.returncode)
         gone_home = os.path.join(self.home, "deleted-home")
         r = subprocess.run(
             ["zsh", "-c", f'AGY_HOME="{gone_home}"; source "{helpers.SCRIPTS_DIR}/lib.zsh"; rmdir "$RUNS" "$AGY_HOME/locks" "$AGY_HOME"; new_code a'],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertNotEqual(r.returncode, 0)
 

@@ -159,8 +159,9 @@ print("tokens used\\n123")
     return write_exec(os.path.join(bin_dir, "codex"), script)
 
 
-def spawn_sleeper(seconds=120):
-    """起一个独立进程组的 sleep 进程，用于模拟在跑/排队/等重活任务。"""
+def spawn_sleeper(seconds=900):
+    """起一个独立进程组的 sleep 进程，用于模拟在跑/排队/等重活任务。用例结束时会杀掉；
+    留得久一点，免得机器忙、用例跑得慢时它先自己退出。"""
     return subprocess.Popen(["sleep", str(seconds)], start_new_session=True)
 
 

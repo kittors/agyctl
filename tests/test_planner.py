@@ -73,7 +73,7 @@ class PlannerTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "codex-plan.sh"), *args],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
     def _calls(self, path):

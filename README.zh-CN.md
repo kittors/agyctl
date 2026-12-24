@@ -1,6 +1,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS-zsh-111827?style=for-the-badge&logo=apple&logoColor=white" alt="macOS 和 zsh" />
   <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.9 或更新" />
+  <a href="https://github.com/kittors/agyctl/actions/workflows/tests.yml"><img src="https://img.shields.io/github/actions/workflow/status/kittors/agyctl/tests.yml?branch=main&style=for-the-badge&label=Tests" alt="测试状态" /></a>
   <img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT 许可证" />
 </p>
 

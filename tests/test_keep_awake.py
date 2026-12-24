@@ -48,7 +48,7 @@ def _read_jsonl(path):
         return [json.loads(line) for line in f if line.strip()]
 
 
-def _wait_gone(pid, timeout=5.0):
+def _wait_gone(pid, timeout=120.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if not session.alive(pid):
@@ -82,10 +82,10 @@ class KeepAwakeTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, script), *args],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
-    def _wait_caf_count(self, n, timeout=5.0):
+    def _wait_caf_count(self, n, timeout=120.0):
         deadline = time.time() + timeout
         while time.time() < deadline:
             if len(_read_jsonl(self.caf_log)) >= n:
@@ -152,7 +152,7 @@ class KeepAwakeTest(unittest.TestCase):
         env = helpers.clean_env(self.home, extra={"AGY_POLL": "0.1", "PATH": no_caf_bin})
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "nocaf"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(self.caf_log))

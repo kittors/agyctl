@@ -1,0 +1,46 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-python has no arm64 build of 3.9, so test the one that comes with macOS
+      - name: Use the system Python
+        if: matrix.python == '3.9'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/bin/python3"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.python != '3.9'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check shell syntax
+        run: |
+          python3 --version
+          sh -n install.sh
+          for f in scripts/*.sh scripts/*.zsh; do zsh -n "$f"; done
+      - name: Run tests
+        run: sh tests/run.sh

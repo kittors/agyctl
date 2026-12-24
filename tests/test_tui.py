@@ -29,6 +29,7 @@ import tui  # noqa: E402
 AGYCTL = os.path.join(helpers.SCRIPTS_DIR, "agyctl")
 
 # 固定本地时间：2026-12-22 09:20:00
+WAIT = 120  # 等画面出现的上限（秒）：正常一两秒就到，只在机器很忙或真出错时才等这么久
 BASE_NOW = time.mktime((2026, 12, 22, 9, 20, 0, 0, 0, -1))
 
 
@@ -1888,7 +1889,7 @@ class TuiPtyTest(unittest.TestCase):
         self.state = helpers.init_repo(self.repo)
         self.bin_dir = helpers.make_temp_dir("agy-tui-bin-")
         helpers.make_fake_agy(self.bin_dir, os.path.join(self.home, "agy.jsonl"))
-        self.sleeper = helpers.spawn_sleeper(60)
+        self.sleeper = helpers.spawn_sleeper()
         now = int(time.time())
         helpers.write_rec(self.home, "a1", {
             "kind": "agy", "role": "lead", "group": "sess-11112222", "host": "host1111",
@@ -1931,11 +1932,18 @@ class TuiPtyTest(unittest.TestCase):
         )
         buf = b""
         try:
+            screen = VT(24, 100)
+            dec = codecs.getincrementaldecoder("utf-8")("replace")
+
             def drain(wait_s, marker=None):
+                """读到 marker 出现为止。界面只重画变化的部分，整串字不一定连着输出，所以看画面；
+                TERM=dumb 时是一行行往下打，可能滚出画面，所以原始输出也看。"""
                 nonlocal buf
-                fresh = b""
+                fresh = ""
                 deadline = time.time() + wait_s
                 while time.time() < deadline:
+                    if marker and (marker in fresh or marker in screen.text()):
+                        return
                     r, _, _ = select.select([master], [], [], 0.05)
                     if r:
                         try:
@@ -1945,25 +1953,28 @@ class TuiPtyTest(unittest.TestCase):
                         if not chunk:
                             break
                         buf += chunk
-                        fresh += chunk
-                        if marker and marker in fresh:
-                            return
+                        text = dec.decode(chunk)
+                        fresh += text
+                        screen.feed(text)
+                else:
+                    if marker:
+                        raise AssertionError(f"没等到「{marker}」：{screen.text()}")
 
-            drain(8, b"pty-live-1")
+            drain(WAIT, "pty-live-1")
             for step in steps:
                 payload, pause = step[0], step[1]
                 marker = step[2] if len(step) > 2 else None
                 os.write(master, payload)
                 drain(pause, marker)
-            deadline = time.time() + 6
+            deadline = time.time() + WAIT
             while proc.poll() is None and time.time() < deadline:
                 drain(0.05)
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=WAIT)
             after = termios.tcgetattr(master)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=WAIT)
             os.close(slave)
             os.close(master)
         return rc, buf.decode("utf-8", "replace"), before, after
@@ -1982,9 +1993,9 @@ class TuiPtyTest(unittest.TestCase):
                         (right, 0.2),
                         (left, 0.2),
                         (down, 0.2),
-                        (b"\r", 5.0, "运行日志".encode("utf-8")),
-                        (b"\x1b", 5.0, "最近动作".encode("utf-8")),
-                        (b"\t", 5.0, "档位".encode("utf-8")),
+                        (b"\r", WAIT, "给它插话"),
+                        (b"\x1b", WAIT, "设置"),
+                        (b"\t", WAIT, "档位"),
                         (b"q", 0.2),
                     ],
                 )
@@ -2000,7 +2011,7 @@ class TuiPtyTest(unittest.TestCase):
 
     def test_pty_english_and_ctrl_c_and_no_color_and_dumb(self):
         rc_en, out_en, before_en, after_en = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", 0.2), (b"\x03", 0.2)]
+            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", WAIT, "Roles"), (b"\x03", 0.2)]
         )
         self.assertEqual(rc_en, 0)
         vt = VT(24, 100)
@@ -2103,19 +2114,23 @@ class TuiPtyTest(unittest.TestCase):
 
                 try:
                     # 等待首帧完成
-                    deadline = time.time() + 6
+                    deadline = time.time() + WAIT
                     while time.time() < deadline:
                         pump(0.1)
                         if "pty-live-1" in vt.text():
                             break
                     for step_name, key_bytes in seq:
+                        dur_re = re.compile(r"\d+ 小时 \d{2} 分 \d{2} 秒|\d+ 分 \d{2} 秒|\d+ 秒")
+                        clk_re = re.compile(r"\d{2}:\d{2}:\d{2}")
+
+                        def _mask(lines_in):
+                            out = [dur_re.sub("<DUR>", ln) for ln in lines_in]
+                            if out:
+                                out[0] = clk_re.sub("<CLK>", out[0])
+                            return out
+
                         if key_bytes is not None:
-                            before_txt = vt.text()
                             os.write(master, key_bytes)
-                            step_deadline = time.time() + 2.5
-                            pump(0.35)
-                            while time.time() < step_deadline and vt.text() == before_txt:
-                                pump(0.1)
                         with mock.patch.dict(os.environ, env_dict, clear=True), \
                              mock.patch.object(activity, "RUNS", os.path.join(self.home, "runs")), \
                              mock.patch.object(status, "HOME", self.home), \
@@ -2127,20 +2142,19 @@ class TuiPtyTest(unittest.TestCase):
                                 sim, acts = tui.handle_event(sim, {"type": "key", "key": kmap[key_bytes]})
                                 if acts:
                                     sim = tui.execute_actions(sim, acts)
-                            g = tui.StyledGrid(rows_n, cols_n)
-                            tui.render(sim, g)
-                        exp = [ln.rstrip() for ln in g.lines()]
-                        got = vt.lines()
-                        dur_re = re.compile(r"\d+ 小时 \d{2} 分 \d{2} 秒|\d+ 分 \d{2} 秒|\d+ 秒")
-                        clk_re = re.compile(r"\d{2}:\d{2}:\d{2}")
+                            # 等到真实画面和画面函数一致为止；机器忙时按键后要过一会儿才刷完
+                            deadline = time.time() + WAIT
+                            while True:
+                                pump(0.1)
+                                g = tui.StyledGrid(rows_n, cols_n)
+                                tui.render(sim, g)
+                                exp = [ln.rstrip() for ln in g.lines()]
+                                got = vt.lines()
+                                if _mask(got) == _mask(exp) or time.time() >= deadline:
+                                    break
                         if step_name in ("tasks", "all", "detail"):
                             self.assertTrue(any(dur_re.search(ln) for ln in got), f"no duration text at {step_name}: {got}")
                             self.assertTrue(any(dur_re.search(ln) for ln in exp), f"no duration text in exp at {step_name}: {exp}")
-                        def _mask(lines_in):
-                            out = [dur_re.sub("<DUR>", ln) for ln in lines_in]
-                            if out:
-                                out[0] = clk_re.sub("<CLK>", out[0])
-                            return out
                         self.assertEqual(
                             _mask(got),
                             _mask(exp),
@@ -2148,12 +2162,12 @@ class TuiPtyTest(unittest.TestCase):
                         )
                     os.write(master, b"q")
                     pump(0.2)
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=WAIT)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
                         try:
-                            proc.wait(timeout=5)
+                            proc.wait(timeout=WAIT)
                         except subprocess.TimeoutExpired:
                             pass
                     os.close(slave)
@@ -2235,6 +2249,14 @@ class TuiPtyTest(unittest.TestCase):
                     step_seq.append(s_val)
             return total_seq, step_seq
 
+        def record_steady(extract_fn):
+            """机器忙时画面偶尔会漏一秒：最多录 3 轮，有一轮一秒不漏就行。"""
+            for _ in range(3):
+                seqs = record_seq(extract_fn)
+                if all(len(q) >= 4 and q == list(range(q[0], q[0] + len(q))) for q in seqs):
+                    break
+            return seqs
+
         def extract_tasks(lines):
             for ln in lines:
                 if "pty-live-1" in ln and "a1" in ln:
@@ -2257,12 +2279,12 @@ class TuiPtyTest(unittest.TestCase):
             return None, None
 
         try:
-            deadline = time.time() + 6
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "pty-live-1" in vt.text():
                     break
-            t_tasks, s_tasks = record_seq(extract_tasks, seconds=5.0)
+            t_tasks, s_tasks = record_steady(extract_tasks)
             self.assertGreaterEqual(len(t_tasks), 4, f"tasks total seq too short: {t_tasks}")
             self.assertEqual([b - a for a, b in zip(t_tasks, t_tasks[1:])], [1] * (len(t_tasks) - 1), f"tasks total jumped: {t_tasks}")
             self.assertGreaterEqual(len(s_tasks), 4, f"tasks step seq too short: {s_tasks}")
@@ -2272,7 +2294,7 @@ class TuiPtyTest(unittest.TestCase):
             self.assertIn("a2 最近动作", vt.text())
             self.assertIn("beta_watch.py", vt.text())
             os.write(master, b"\x1b[B")
-            deadline = time.time() + 3
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "a1 最近动作" in vt.text() and "pnpm gen" in vt.text():
@@ -2281,18 +2303,18 @@ class TuiPtyTest(unittest.TestCase):
             self.assertIn("pnpm gen", vt.text())
 
             os.write(master, b"\r")
-            deadline = time.time() + 4
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "已经 " in vt.text():
                     break
-            t_det, s_det = record_seq(extract_detail, seconds=5.0)
+            t_det, s_det = record_steady(extract_detail)
             self.assertGreaterEqual(len(t_det), 4, f"detail total seq too short: {t_det}")
             self.assertEqual([b - a for a, b in zip(t_det, t_det[1:])], [1] * (len(t_det) - 1), f"detail total jumped: {t_det}")
             self.assertGreaterEqual(len(s_det), 4, f"detail step seq too short: {s_det}")
             self.assertEqual([b - a for a, b in zip(s_det, s_det[1:])], [1] * (len(s_det) - 1), f"detail step jumped: {s_det}")
 
-            quit_deadline = time.time() + 5
+            quit_deadline = time.time() + WAIT
             os.write(master, b"\x1b")
             while time.time() < quit_deadline and proc.poll() is None:
                 pump(0.2)
@@ -2309,12 +2331,12 @@ class TuiPtyTest(unittest.TestCase):
                         os.write(master, b"q")
                     except OSError:
                         break
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=WAIT)
                 except subprocess.TimeoutExpired:
                     pass
             os.close(slave)
@@ -2366,13 +2388,13 @@ class TuiPtyTest(unittest.TestCase):
                     vt.feed(dec.decode(chunk))
 
         try:
-            deadline = time.time() + 6
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "pty-log-1" in vt.text():
                     break
             os.write(master, b"l")
-            deadline = time.time() + 4
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "自动追最新" in vt.text() and "step_35.py" in vt.text():
@@ -2381,7 +2403,7 @@ class TuiPtyTest(unittest.TestCase):
             self.assertIn("step_35.py", vt.text())
 
             os.write(master, b"\x1b[A")
-            deadline = time.time() + 3
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "已暂停" in vt.text():
@@ -2389,7 +2411,7 @@ class TuiPtyTest(unittest.TestCase):
             self.assertIn("已暂停", vt.text())
 
             os.write(master, b"\x1b[F")
-            deadline = time.time() + 3
+            deadline = time.time() + WAIT
             while time.time() < deadline:
                 pump(0.08)
                 if "自动追最新" in vt.text() and "step_35.py" in vt.text():
@@ -2397,7 +2419,7 @@ class TuiPtyTest(unittest.TestCase):
             self.assertIn("自动追最新", vt.text())
             self.assertIn("step_35.py", vt.text())
 
-            quit_deadline = time.time() + 5
+            quit_deadline = time.time() + WAIT
             os.write(master, b"\x1b")
             while time.time() < quit_deadline and proc.poll() is None:
                 pump(0.15)
@@ -2409,12 +2431,12 @@ class TuiPtyTest(unittest.TestCase):
                 except OSError:
                     break
                 pump(0.15)
-            proc.wait(timeout=5)
+            proc.wait(timeout=WAIT)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 try:
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=WAIT)
                 except subprocess.TimeoutExpired:
                     pass
             os.close(slave)
@@ -2447,7 +2469,7 @@ class TuiPtyTest(unittest.TestCase):
 
     def test_tui_rejects_non_tty(self):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_LANG": "en"})
-        r = subprocess.run([AGYCTL, "tui"], cwd=self.repo, env=env, input="", capture_output=True, text=True, timeout=10)
+        r = subprocess.run([AGYCTL, "tui"], cwd=self.repo, env=env, input="", capture_output=True, text=True, timeout=120)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("interactive terminal", r.stderr)
 

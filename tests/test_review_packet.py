@@ -124,7 +124,7 @@ print(json.dumps({{
             })
             return subprocess.run(
                 ["zsh", os.path.join(helpers.SCRIPTS_DIR, "review.sh"), "cl", "--base", self.base],
-                cwd=self.repo, env=env, capture_output=True, text=True, timeout=60,
+                cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
             )
 
         r = review()

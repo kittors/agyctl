@@ -40,14 +40,14 @@ class HostDetectionTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
         return subprocess.run(
             ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, script), *args],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=15,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
     def _run_zsh(self, script, args=(), extra_env=None):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, script), *args],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=20,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
     def test_session_py_all_hosts_and_claude_side_chat_grouping(self):
@@ -159,7 +159,7 @@ class HostDetectionTest(unittest.TestCase):
         self.assertEqual(session.load(os.path.join(self.home, "runs", "c3.rec"))["client"], "terminal")
 
         # 植入一条在跑记录（供 tell 测试）与 Claude 侧边聊天派的记录
-        p_live = helpers.spawn_sleeper(60)
+        p_live = helpers.spawn_sleeper()
         self.procs.append(p_live)
         now = int(time.time())
         helpers.write_rec(self.home, "a9", {
@@ -242,7 +242,7 @@ class HostDetectionTest(unittest.TestCase):
         fake = os.path.join(self.home, "fake.json")
         with open(fake, "w", encoding="utf-8") as f:
             json.dump({"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0}, f)
-        p = helpers.spawn_sleeper(30)
+        p = helpers.spawn_sleeper()
         self.procs.append(p)
         rg = self._run_py("gate.py", ["enter", str(p.pid), "echo"], extra_env={
             "CODEX_THREAD_ID": codex_tid,

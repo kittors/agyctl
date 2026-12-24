@@ -45,7 +45,7 @@ def _make_python_only_path(bin_dir):
     return bin_dir
 
 
-def _read_pty_until(fd, needle, timeout=8.0):
+def _read_pty_until(fd, needle, timeout=120.0):
     buf = b""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -61,10 +61,12 @@ def _read_pty_until(fd, needle, timeout=8.0):
         buf += chunk
         if needle.encode("utf-8") in buf:
             break
+    else:
+        raise AssertionError(f"没等到「{needle}」：{buf!r}")
     return buf.decode("utf-8", "replace")
 
 
-def _drain_pty(fd, proc, timeout=8.0):
+def _drain_pty(fd, proc, timeout=120.0):
     buf = b""
     deadline = time.time() + timeout
     while proc.poll() is None and time.time() < deadline:
@@ -130,7 +132,7 @@ class InstallTest(unittest.TestCase):
             input=input_text,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=120,
         )
 
     def test_fresh_and_repeat_install_zh_and_en(self):
@@ -297,17 +299,17 @@ class InstallTest(unittest.TestCase):
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         try:
-            out = _read_pty_until(master, expect_needle, timeout=8)
+            out = _read_pty_until(master, expect_needle)
             for item in key_seq:
                 time.sleep(0.08)
                 os.write(master, item)
-            out += _drain_pty(master, proc, timeout=8)
-            rc = proc.wait(timeout=5)
+            out += _drain_pty(master, proc)
+            rc = proc.wait(timeout=120)
             after = termios.tcgetattr(slave)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=120)
             os.close(slave)
             os.close(master)
         # macOS 内核在退出 raw 模式恢复 ICANON 时会置 PENDIN (0x20000000) 状态位

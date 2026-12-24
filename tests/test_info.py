@@ -46,7 +46,7 @@ class BossInfoTest(unittest.TestCase):
         env = helpers.clean_env(self.home, extra=extra_env)
         return subprocess.run(
             ["python3", "-I", script, *args],
-            env=env, capture_output=True, text=True, timeout=10,
+            env=env, capture_output=True, text=True, timeout=120,
         )
 
     def test_title_from_brief(self):
@@ -501,7 +501,7 @@ class BossInfoTest(unittest.TestCase):
         before = int(time.time())
         r = subprocess.run(
             ["python3", "-I", STREAM_PY, out_json, self.runs, "a1"],
-            input=payload, capture_output=True, text=True, timeout=10,
+            input=payload, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         todo = boss_info.read_todo("a1", home=self.home)
@@ -537,7 +537,7 @@ class BossInfoTest(unittest.TestCase):
         r2 = subprocess.run(
             ["python3", "-I", STREAM_PY, out_json, self.runs, "a2"],
             input="\n".join(json.dumps(e) for e in events2) + "\n",
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         todo2 = boss_info.read_todo("a2", home=self.home)

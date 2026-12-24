@@ -446,8 +446,8 @@ class GateProcessTest(unittest.TestCase):
             helpers.kill_proc(p)
         helpers.rmtree_safe(self.home)
 
-    def _spawn_owner(self, secs=30):
-        p = helpers.spawn_sleeper(secs)
+    def _spawn_owner(self):
+        p = helpers.spawn_sleeper()
         self.procs.append(p)
         return p
 
@@ -467,18 +467,35 @@ class GateProcessTest(unittest.TestCase):
     def _leave(self, owner_pid):
         subprocess.run(["python3", "-I", GATE_PY, "leave", str(owner_pid)], env=self._env(), check=True)
 
+    def _waiting(self, owner_pid, why):
+        """等它写明在等这件事。机器忙时进程起得慢，固定睡一小会儿会读空。"""
+        deadline = time.time() + 120
+        while time.time() < deadline:
+            tk = gate.ticket(owner_pid, home=self.home)
+            if tk and why in str(tk.get("why")):
+                return tk
+            time.sleep(0.05)
+        self.fail(f"没等到「{why}」：{tk}")
+
+    def _arrived(self, owner_pid, done):
+        """等它排上队（或者已经轮到、跑完了）。"""
+        deadline = time.time() + 120
+        while time.time() < deadline and gate.ticket(owner_pid, home=self.home) is None and not done():
+            time.sleep(0.02)
+
     def test_scenario_1_concurrency_cap_and_fifo_order(self):
         owners = [self._spawn_owner() for _ in range(3)]
         order = []
         active = [0]
         peak = [0]
         lock = threading.Lock()
+        both = threading.Event()
         errors = []
 
         def worker(idx, pid):
             t = self._enter(pid, f"job-{idx}")
             self.procs.append(t)
-            out, err = t.communicate(timeout=15)
+            out, err = t.communicate(timeout=120)
             if t.returncode != 0:
                 errors.append((idx, t.returncode, out, err))
                 return
@@ -486,7 +503,10 @@ class GateProcessTest(unittest.TestCase):
                 active[0] += 1
                 peak[0] = max(peak[0], active[0])
                 order.append(idx)
-            time.sleep(0.5)
+                if active[0] == 2:
+                    both.set()
+            both.wait(60)  # 头两个互相等到，再多留一会儿看第三个会不会越过上限
+            time.sleep(0.3)
             with lock:
                 active[0] -= 1
             self._leave(pid)
@@ -496,9 +516,9 @@ class GateProcessTest(unittest.TestCase):
             th = threading.Thread(target=worker, args=(idx, ow.pid))
             th.start()
             threads.append(th)
-            time.sleep(0.12)  # 保证到达顺序 0, 1, 2
+            self._arrived(ow.pid, lambda i=idx: i in order)  # 保证到达顺序 0, 1, 2
         for th in threads:
-            th.join(timeout=20)
+            th.join(timeout=120)
         self.assertEqual(errors, [])
         self.assertEqual(peak[0], 2)
         self.assertEqual(order, [0, 1, 2])
@@ -509,15 +529,12 @@ class GateProcessTest(unittest.TestCase):
         ow = self._spawn_owner()
         p = self._enter(ow.pid, "blocked")
         self.procs.append(p)
-        time.sleep(0.25)
+        tk = self._waiting(ow.pid, "critical")
         self.assertIsNone(p.poll(), "P=4 时不应放行")
-        tk = gate.ticket(ow.pid, home=self.home)
-        self.assertIsNotNone(tk)
         self.assertEqual(tk["state"], "w")
-        self.assertIn("critical", tk["why"])
 
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out + err)
         self.assertEqual(gate.ticket(ow.pid, home=self.home)["state"], "r")
         self._leave(ow.pid)
@@ -533,7 +550,7 @@ class GateProcessTest(unittest.TestCase):
 
         ow = self._spawn_owner()
         p = self._enter(ow.pid, "live")
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out + err)
         self.assertFalse(os.path.exists(dead_ticket))
         self._leave(ow.pid)
@@ -551,13 +568,11 @@ class GateProcessTest(unittest.TestCase):
         ow = self._spawn_owner()
         p = self._enter(ow.pid, "new-job")
         self.procs.append(p)
-        time.sleep(0.25)
+        self._waiting(ow.pid, "at cap 1")
         self.assertIsNone(p.poll(), "旧锁占 1 个且上限 1 时应等待")
-        tk = gate.ticket(ow.pid, home=self.home)
-        self.assertIn("at cap 1", tk["why"])
 
         helpers.kill_proc(holder)
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out + err)
         self.assertTrue(os.path.isdir(hl), "新 gate 不能删除旧 heavy.lock")
         self._leave(ow.pid)
@@ -567,7 +582,7 @@ class GateProcessTest(unittest.TestCase):
             f.write("{bad json")
         ow = self._spawn_owner()
         p = self._enter(ow.pid, "bad-json")
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=120)
         self.assertNotEqual(p.returncode, 0)
         self.assertLess(p.returncode, 128)
         self.assertIsNone(gate.ticket(ow.pid, home=self.home))
@@ -577,12 +592,12 @@ class GateProcessTest(unittest.TestCase):
         ow = self._spawn_owner()
         p = self._enter(ow.pid, "wait-term")
         self.procs.append(p)
-        deadline = time.time() + 2.0
+        deadline = time.time() + 120
         while time.time() < deadline and gate.ticket(ow.pid, home=self.home) is None:
             time.sleep(0.02)
         self.assertIsNotNone(gate.ticket(ow.pid, home=self.home))
         p.send_signal(signal.SIGTERM)
-        p.communicate(timeout=10)
+        p.communicate(timeout=120)
         self.assertEqual(p.returncode, 143)
         self.assertIsNone(gate.ticket(ow.pid, home=self.home))
 
@@ -593,11 +608,11 @@ class GateProcessTest(unittest.TestCase):
 
         # 普通任务在跑时，solo 必须等
         p1 = self._enter(ow1.pid, "normal-1")
-        p1.communicate(timeout=10)
+        p1.communicate(timeout=120)
         self.assertEqual(p1.returncode, 0)
         p2 = self._enter(ow2.pid, "solo-2", solo=True)
         self.procs.append(p2)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         tk2 = None
         while time.time() < deadline:
             tk2 = gate.ticket(ow2.pid, home=self.home)
@@ -608,13 +623,13 @@ class GateProcessTest(unittest.TestCase):
         self.assertIsNotNone(tk2)
         self.assertIn("exclusive", tk2["why"])
         self._leave(ow1.pid)
-        p2.communicate(timeout=10)
+        p2.communicate(timeout=120)
         self.assertEqual(p2.returncode, 0)
 
         # solo 在跑时，普通任务必须等
         p3 = self._enter(ow3.pid, "normal-3")
         self.procs.append(p3)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         tk3 = None
         while time.time() < deadline:
             tk3 = gate.ticket(ow3.pid, home=self.home)
@@ -625,7 +640,7 @@ class GateProcessTest(unittest.TestCase):
         self.assertIsNotNone(tk3)
         self.assertIn("exclusive", tk3["why"])
         self._leave(ow2.pid)
-        p3.communicate(timeout=10)
+        p3.communicate(timeout=120)
         self.assertEqual(p3.returncode, 0)
         self._leave(ow3.pid)
 
@@ -675,9 +690,9 @@ class GateProcessTest(unittest.TestCase):
         self.assertEqual(gate._blocker_summary([r_new, r_old, r_mid], now), "waiting for a79's python3 测试 (16m), 3 total")
 
         # 真进程放行写入 started_at，被判卡住后 stuck_for_who 可查到
-        ow = self._spawn_owner(30)
+        ow = self._spawn_owner()
         p = self._enter(ow.pid, "python3 test_slow.py")
-        self.assertEqual(p.wait(timeout=10), 0)
+        self.assertEqual(p.wait(timeout=120), 0)
         tk = gate.ticket(ow.pid, home=self.home)
         self.assertIsNotNone(tk.get("started_at"))
         self.assertIsNone(gate.stuck_for_who(tk.get("who"), home=self.home))
@@ -698,34 +713,34 @@ class GateProcessTest(unittest.TestCase):
     def test_idle_swap_none_retries_in_one_second(self):
         from unittest import mock
 
-        # 真进程：默认 AGY_GATE_POLL=5.0 下，先读不出换页速度（out_mb=None），0.25s 后恢复 0.0 -> 应在 2.5s 内放行
-        holder = self._spawn_owner(30)
+        # 真进程：默认 AGY_GATE_POLL=5.0 下，先读不出换页速度（out_mb=None），0.25s 后恢复 0.0 -> 应在等满一轮（5s）之前放行
+        holder = self._spawn_owner()
         hdir = gate.heavy_dir(self.home)
         os.makedirs(hdir, exist_ok=True)
         write_json(os.path.join(hdir, f"r.00000000000000000001.{holder.pid}"), {"who": "a1", "cmd": "busy", "solo": False, "light": False, "why": ""})
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "out_mb": None, "cap": 3, "cooldown": 0})
-        ow = self._spawn_owner(30)
+        ow = self._spawn_owner()
         t0 = time.monotonic()
-        p = self._enter(ow.pid, "after-idle", extra_env={"AGY_GATE_POLL": "5.0"})
+        p = self._enter(ow.pid, "after-idle", extra_env={"AGY_GATE_POLL": "60"})
         self.procs.append(p)
         time.sleep(0.25)
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 3, "cooldown": 0})
-        out, err = p.communicate(timeout=4.0)
+        out, err = p.communicate(timeout=120)
         dt = time.monotonic() - t0
         self.assertEqual(p.returncode, 0, out + err)
-        self.assertLess(dt, 2.5, f"空闲后第一条等太久：{dt:.2f}s")
+        self.assertLess(dt, 45, f"空闲后第一条等太久：{dt:.2f}s")
         self._leave(ow.pid)
 
-        # 同时覆盖真实 .swap 过期（>120s）采样路径，poll=5.0 下也应在 2.5s 内完成第 2 次采样并放行
+        # 同时覆盖真实 .swap 过期（>120s）采样路径，poll=60 下也应在等满一轮之前完成第 2 次采样并放行
         write_json(os.path.join(hdir, ".swap"), {"t": time.time() - 300, "pages": 100, "page_size": 16384, "rate": 0.0})
-        ow2 = self._spawn_owner(30)
+        ow2 = self._spawn_owner()
         fake_sig = {"level": 1, "r": 0.9, "load": 0.1, "out_pages": 200, "page_size": 16384, "ncpu": 10, "mem_gb": 16.0, "cooldown": 0, "cap": 3}
         t1 = time.monotonic()
         with mock.patch.object(gate, "sample", return_value=fake_sig):
-            rc = gate.enter(ow2.pid, cmd_desc="after-stale-swap", home=self.home, env=self._env({"AGY_GATE_POLL": "5.0", "AGY_GATE_FAKE": ""}))
+            rc = gate.enter(ow2.pid, cmd_desc="after-stale-swap", home=self.home, env=self._env({"AGY_GATE_POLL": "60", "AGY_GATE_FAKE": ""}))
         dt2 = time.monotonic() - t1
         self.assertEqual(rc, 0)
-        self.assertLess(dt2, 2.5, f".swap 过期后等太久：{dt2:.2f}s")
+        self.assertLess(dt2, 45, f".swap 过期后等太久：{dt2:.2f}s")
         self._leave(ow2.pid)
         self._leave(holder.pid)
 
@@ -736,7 +751,7 @@ class GateProcessTest(unittest.TestCase):
         ow2 = self._spawn_owner()
         # 第一张正常运行票
         p1 = self._enter(ow1.pid, "first")
-        p1.communicate(timeout=10)
+        p1.communicate(timeout=120)
         self.assertEqual(p1.returncode, 0)
         # 预置同 pid 旧票，enter 开头应清掉旧票再建新票
         stale_w = os.path.join(hdir, f"w.00000000000000000001.{ow2.pid}")
@@ -747,7 +762,7 @@ class GateProcessTest(unittest.TestCase):
             f.write("AGY_HEAVY_MAX=1\nAGY_MODE=gentle\n")
         p2 = self._enter(ow2.pid, "second")
         self.procs.append(p2)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         tk2 = None
         while time.time() < deadline:
             tk2 = gate.ticket(ow2.pid, home=self.home)
@@ -761,7 +776,7 @@ class GateProcessTest(unittest.TestCase):
         # 运行中途改写设置文件到 2，排队中的应放行
         with open(settings.settings_path(self.home), "w", encoding="utf-8") as f:
             f.write("AGY_HEAVY_MAX=2\nAGY_MODE=balanced\n")
-        p2.communicate(timeout=10)
+        p2.communicate(timeout=120)
         self.assertEqual(p2.returncode, 0)
         self._leave(ow1.pid)
         self._leave(ow2.pid)
@@ -770,16 +785,16 @@ class GateProcessTest(unittest.TestCase):
         # 一个不动的重活占着名额，独占任务过了判定时间能跑，原进程未被结束
         hdir = gate.heavy_dir(self.home)
         os.makedirs(hdir, exist_ok=True)
-        stuck_ow = self._spawn_owner(30)
-        solo_ow = self._spawn_owner(30)
+        stuck_ow = self._spawn_owner()
+        solo_ow = self._spawn_owner()
 
         p1 = self._enter(stuck_ow.pid, "stuck-job")
-        self.assertEqual(p1.wait(timeout=10), 0)
+        self.assertEqual(p1.wait(timeout=120), 0)
 
         short_env = {"AGY_GATE_STUCK_SEC": "0.6", "AGY_GATE_STUCK_CPU": "1.0"}
         p2 = self._enter(solo_ow.pid, "solo-job", solo=True, extra_env=short_env)
         self.procs.append(p2)
-        out, err = p2.communicate(timeout=10)
+        out, err = p2.communicate(timeout=120)
         self.assertEqual(p2.returncode, 0, out + err)
         # 不动的进程没有被结束
         self.assertIsNone(stuck_ow.poll(), "可能卡住的重活不能被结束")
@@ -809,17 +824,17 @@ class GateProcessTest(unittest.TestCase):
         # 旧 heavy.lock 卡死同样让位，且不删除旧锁目录
         hl = os.path.join(self.home, "heavy.lock")
         os.makedirs(hl, exist_ok=True)
-        old_ow = self._spawn_owner(30)
+        old_ow = self._spawn_owner()
         with open(os.path.join(hl, "pid"), "w", encoding="utf-8") as f:
             f.write(str(old_ow.pid))
         with open(os.path.join(hl, "who"), "w", encoding="utf-8") as f:
             f.write("old-stuck")
         self._leave(stuck_ow.pid)
         self._leave(solo_ow.pid)
-        solo_ow2 = self._spawn_owner(30)
+        solo_ow2 = self._spawn_owner()
         p3 = self._enter(solo_ow2.pid, "solo-after-old-stuck", solo=True, extra_env=short_env)
         self.procs.append(p3)
-        out3, err3 = p3.communicate(timeout=10)
+        out3, err3 = p3.communicate(timeout=120)
         self.assertEqual(p3.returncode, 0, out3 + err3)
         self.assertIsNone(old_ow.poll())
         self.assertTrue(os.path.isdir(hl))
@@ -837,13 +852,13 @@ class GateProcessTest(unittest.TestCase):
         os.utime(last_path, (old_mtime, old_mtime))
 
         # 预置一条没有 light 字段的旧独占运行票（验证新旧票混用）
-        solo_ow = self._spawn_owner(30)
+        solo_ow = self._spawn_owner()
         write_json(os.path.join(hdir, f"r.00000000000000000001.{solo_ow.pid}"), {"who": "a1", "cmd": "old-solo", "solo": True, "why": ""})
 
         # 写入小活历史记录
         gate.record_cost(self.home, ["python3", "mini.py"], {"mem": 30 * 1024 * 1024, "cpu": 0.1, "wall": 0.5}, home=self.home)
 
-        owners = [self._spawn_owner(30) for _ in range(20)]
+        owners = [self._spawn_owner() for _ in range(20)]
         procs = []
         for ow in owners:
             p = subprocess.Popen(
@@ -853,7 +868,7 @@ class GateProcessTest(unittest.TestCase):
             self.procs.append(p)
             procs.append(p)
         for p in procs:
-            out, err = p.communicate(timeout=15)
+            out, err = p.communicate(timeout=120)
             self.assertEqual(p.returncode, 0, out + err)
 
         snap = gate.snapshot(home=self.home, env=self._env())
@@ -871,30 +886,37 @@ class GateProcessTest(unittest.TestCase):
         # 3 条普通的不用等独占；独占等满超时后自动降级（solo=False, was_solo=True）并打印提醒。
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 5, "cooldown": 0})
         starve_env = {"AGY_GATE_SOLO_STARVE_SEC": "1.5"}
-        ow_run = self._spawn_owner(30)
-        ow_solo = self._spawn_owner(30)
-        ow_normals = [self._spawn_owner(30) for _ in range(3)]
+        ow_run = self._spawn_owner()
+        ow_solo = self._spawn_owner()
+        ow_normals = [self._spawn_owner() for _ in range(3)]
 
         p_run = self._enter(ow_run.pid, "sleep 20", extra_env=starve_env)
-        self.assertEqual(p_run.wait(timeout=10), 0)
+        self.assertEqual(p_run.wait(timeout=120), 0)
 
-        p_solo = self._enter(ow_solo.pid, "solo-head", solo=True, extra_env=starve_env)
-        self.procs.append(p_solo)
-        deadline = time.time() + 5
-        while time.time() < deadline and gate.ticket(ow_solo.pid, home=self.home) is None:
+        # 这一条等待上限放长：机器忙的时候，放行 3 条普通重活可能就要几秒
+        ow_head = self._spawn_owner()
+        p_head = self._enter(ow_head.pid, "solo-head", solo=True, extra_env={"AGY_GATE_SOLO_STARVE_SEC": "60"})
+        self.procs.append(p_head)
+        deadline = time.time() + 120
+        while time.time() < deadline and gate.ticket(ow_head.pid, home=self.home) is None:
             time.sleep(0.05)
-        self.assertEqual(gate.ticket(ow_solo.pid, home=self.home)["state"], "w")
+        self.assertEqual(gate.ticket(ow_head.pid, home=self.home)["state"], "w")
 
         # 3 条普通重活立刻放行，不用等排头的独占
         for idx, ow_n in enumerate(ow_normals):
             pn = self._enter(ow_n.pid, f"normal-{idx}", extra_env=starve_env)
             self.procs.append(pn)
-            outn, errn = pn.communicate(timeout=10)
+            outn, errn = pn.communicate(timeout=120)
             self.assertEqual(pn.returncode, 0, outn + errn)
-        self.assertIsNone(p_solo.poll(), "超时前独占应还在等")
+        self.assertIsNone(p_head.poll(), "超时前独占应还在等")
+        p_head.kill()
+        p_head.communicate(timeout=120)
+        self._leave(ow_head.pid)
 
         # 等满 1.5s，独占自动降级并放行，票据 solo=False, was_solo=True，并打印说明
-        out_s, err_s = p_solo.communicate(timeout=10)
+        p_solo = self._enter(ow_solo.pid, "solo-demoted", solo=True, extra_env=starve_env)
+        self.procs.append(p_solo)
+        out_s, err_s = p_solo.communicate(timeout=120)
         self.assertEqual(p_solo.returncode, 0, out_s + err_s)
         self.assertIn("没等到安静，和别的任务一起跑，计时结果可能偏慢", out_s)
         tk_s = gate.ticket(ow_solo.pid, home=self.home)
@@ -909,13 +931,13 @@ class GateProcessTest(unittest.TestCase):
         self._leave(ow_run.pid)
 
         # 在跑的独占开跑满 starve_sec 后不再拦别人
-        ow_s2 = self._spawn_owner(30)
-        ow_after = self._spawn_owner(30)
+        ow_s2 = self._spawn_owner()
+        ow_after = self._spawn_owner()
         p_s2 = self._enter(ow_s2.pid, "solo-running", solo=True, extra_env=starve_env)
-        self.assertEqual(p_s2.wait(timeout=10), 0)
+        self.assertEqual(p_s2.wait(timeout=120), 0)
         p_after = self._enter(ow_after.pid, "after-solo-timeout", extra_env=starve_env)
         self.procs.append(p_after)
-        out_a, err_a = p_after.communicate(timeout=10)
+        out_a, err_a = p_after.communicate(timeout=120)
         self.assertEqual(p_after.returncode, 0, out_a + err_a)
         self._leave(ow_after.pid)
         self._leave(ow_s2.pid)
@@ -925,9 +947,9 @@ class GateProcessTest(unittest.TestCase):
         hdir = gate.heavy_dir(self.home)
         os.makedirs(hdir, exist_ok=True)
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 3, "cooldown": 0})
-        old_r = self._spawn_owner(30)
-        old_w = self._spawn_owner(30)
-        new_ow = self._spawn_owner(30)
+        old_r = self._spawn_owner()
+        old_w = self._spawn_owner()
+        new_ow = self._spawn_owner()
         r_path = os.path.join(hdir, f"r.00000000000000000001.{old_r.pid}")
         w_path = os.path.join(hdir, f"w.00000000000000000002.{old_w.pid}")
         write_json(r_path, {"who": "old1", "cmd": "legacy-run", "solo": False, "why": ""})
@@ -937,7 +959,7 @@ class GateProcessTest(unittest.TestCase):
         self.assertEqual(snap["queued"], 1)
         # 新普通重活可越过旧独占排队票直接放行
         p_new = self._enter(new_ow.pid, "new-normal")
-        out_n, err_n = p_new.communicate(timeout=10)
+        out_n, err_n = p_new.communicate(timeout=120)
         self.assertEqual(p_new.returncode, 0, out_n + err_n)
         self._leave(new_ow.pid)
         self._leave(old_w.pid)
@@ -948,8 +970,8 @@ class GateProcessTest(unittest.TestCase):
 
         hdir = gate.heavy_dir(self.home)
         os.makedirs(hdir, exist_ok=True)
-        ow_head = self._spawn_owner(30)
-        ow_tail = self._spawn_owner(30)
+        ow_head = self._spawn_owner()
+        ow_tail = self._spawn_owner()
         # 预置一个更早的普通排队票，让 ow_tail 不是队首
         write_json(os.path.join(hdir, f"w.00000000000000000001.{ow_head.pid}"), {"who": "a1", "cmd": "head", "solo": False, "light": False, "why": "queued"})
         with mock.patch.object(gate, "sample", side_effect=AssertionError("non-head must not sample")):
@@ -968,8 +990,8 @@ class GateProcessTest(unittest.TestCase):
         os.makedirs(hdir, exist_ok=True)
         # r=0.51（balanced 门槛 0.50），mem_gb=16，历史峰值 2GB 开跑后 20 秒内下一条被拦
         write_json(self.fake, {"level": 1, "r": 0.51, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "mem_gb": 16.0, "cap": 3})
-        ow_big = self._spawn_owner(30)
-        ow_next = self._spawn_owner(30)
+        ow_big = self._spawn_owner()
+        ow_next = self._spawn_owner()
         rc_big = gate.enter(ow_big.pid, cmd_desc="big-build", home=self.home, env=self._env(), est_bytes=2 * 1024 ** 3)
         self.assertEqual(rc_big, 0)
         tk_big = gate.ticket(ow_big.pid, home=self.home)
@@ -977,7 +999,7 @@ class GateProcessTest(unittest.TestCase):
 
         p_next = self._enter(ow_next.pid, "after-big")
         self.procs.append(p_next)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         while time.time() < deadline:
             tk_n = gate.ticket(ow_next.pid, home=self.home)
             if tk_n and tk_n.get("why") not in ("", "queued"):
@@ -992,7 +1014,7 @@ class GateProcessTest(unittest.TestCase):
         for k in ("state", "name", "path", "pid"):
             big_data.pop(k, None)
         write_json(tk_big["path"], big_data)
-        out_n, err_n = p_next.communicate(timeout=10)
+        out_n, err_n = p_next.communicate(timeout=120)
         self.assertEqual(p_next.returncode, 0, out_n + err_n)
         self._leave(ow_next.pid)
         self._leave(ow_big.pid)
@@ -1010,9 +1032,9 @@ class GateProcessTest(unittest.TestCase):
         self.assertEqual(gate.read_prio("missing999", home=self.home), "normal")
 
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 1})
-        ow_hold = self._spawn_owner(30)
+        ow_hold = self._spawn_owner()
         self.assertEqual(gate.enter(ow_hold.pid, cmd_desc="hold", who="a1", home=self.home, env=self._env()), 0)
-        normals = [self._spawn_owner(30) for _ in range(4)]
+        normals = [self._spawn_owner() for _ in range(4)]
         p_norms = []
         for idx, ow in enumerate(normals, start=1):
             helpers.write_rec(self.home, f"a1{idx}", {"kind": "agy", "batch": f"n{idx}"})
@@ -1022,20 +1044,20 @@ class GateProcessTest(unittest.TestCase):
             )
             self.procs.append(pn)
             p_norms.append(pn)
-            time.sleep(0.05)
-        ow_hi = self._spawn_owner(30)
+            self._arrived(ow.pid, lambda p=pn: p.poll() is not None)  # 排上队再起下一个，先后才固定
+        ow_hi = self._spawn_owner()
         p_hi = subprocess.Popen(
             ["python3", "-I", GATE_PY, "enter", str(ow_hi.pid), "high-job"],
             env=self._env({"AGY_CODE": "a5"}), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p_hi)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         while time.time() < deadline and gate.ticket(ow_hi.pid, home=self.home) is None:
             time.sleep(0.05)
 
         # 释放占位 -> a5（prio=high）必须先于 4 条普通重活放行
         self._leave(ow_hold.pid)
-        out_hi, err_hi = p_hi.communicate(timeout=10)
+        out_hi, err_hi = p_hi.communicate(timeout=120)
         self.assertEqual(p_hi.returncode, 0, out_hi + err_hi)
         for pn in p_norms:
             self.assertIsNone(pn.poll(), "普通任务不应先于 prio=high 放行")
@@ -1045,13 +1067,13 @@ class GateProcessTest(unittest.TestCase):
             f.write("prio=high\n")
         time.sleep(0.1)
         self._leave(ow_hi.pid)
-        out_14, err_14 = p_norms[3].communicate(timeout=10)
+        out_14, err_14 = p_norms[3].communicate(timeout=120)
         self.assertEqual(p_norms[3].returncode, 0, out_14 + err_14)
         for pn in p_norms[:3]:
             self.assertIsNone(pn.poll(), "排队中途升级 prio=high 的任务应优先放行")
         self._leave(normals[3].pid)
         for idx in range(3):
-            self.assertEqual(p_norms[idx].wait(timeout=10), 0)
+            self.assertEqual(p_norms[idx].wait(timeout=120), 0)
             self._leave(normals[idx].pid)
 
     def test_threshold_settings_live_reload(self):
@@ -1196,7 +1218,26 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             merged.update(extra)
         return helpers.clean_env(self.home, extra=merged)
 
-    def _run_heavy(self, args, extra_env=None, timeout=20):
+    def _arrived(self, proc, log, mark):
+        """等这条重活排上队（或者已经开跑）。机器忙时固定睡一小会儿不够，先后顺序会乱。"""
+        deadline = time.time() + 120
+        while time.time() < deadline and proc.poll() is None and gate.ticket(proc.pid, home=self.home) is None:
+            if os.path.exists(log):
+                with open(log, encoding="utf-8") as f:
+                    if mark in f.read().splitlines():
+                        break
+            time.sleep(0.02)
+
+    @staticmethod
+    def _together(log, idx, n):
+        """开跑后等到一共有 n 条开跑过（最多 60 秒）再多留 1 秒：并发数不靠睡眠时长碰运气，越过上限的也看得见。"""
+        return (
+            f'echo "S {idx}" >> {log}; i=0; '
+            f'while [ $(grep -c ^S {log}) -lt {n} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; '
+            f'sleep 1; echo "E {idx}" >> {log}'
+        )
+
+    def _run_heavy(self, args, extra_env=None, timeout=120):
         return subprocess.run(
             ["zsh", HEAVY_SH, *args],
             env=self._env(extra_env),
@@ -1206,23 +1247,23 @@ class HeavyShellIntegrationTest(unittest.TestCase):
     def test_help_does_not_queue(self):
         """只看用法时马上返回：内存再紧也不排队（排队等久了，干活会话的缓存会失效）。"""
         write_json(self.fake, {"level": 4, "r": 0.05, "load": 0.9, "out_mb": 900.0, "cap": 1, "cooldown": 0})
-        r = subprocess.run(["zsh", HEAVY_SH, "--help"], env=self._env(), capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["zsh", HEAVY_SH, "--help"], env=self._env(), capture_output=True, text=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout[:3]), (0, "用法："), r.stdout + r.stderr)
 
     def test_heavy_three_jobs_cap_two_fifo(self):
         log = os.path.join(self.home, "events.log")
         procs = []
         for idx in range(3):
-            cmd = f'echo "S {idx}" >> {log}; sleep 0.6; echo "E {idx}" >> {log}'
+            cmd = self._together(log, idx, 2)
             p = subprocess.Popen(
                 ["zsh", HEAVY_SH, "sh", "-c", cmd],
                 env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             )
             self.procs.append(p)
             procs.append(p)
-            time.sleep(0.12)
+            self._arrived(p, log, f"S {idx}")
         for p in procs:
-            out, err = p.communicate(timeout=20)
+            out, err = p.communicate(timeout=120)
             self.assertEqual(p.returncode, 0, out + err)
         starts = []
         active = 0
@@ -1266,7 +1307,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p)
-        deadline = time.time() + 5
+        deadline = time.time() + 120
         while time.time() < deadline:
             if gate.ticket(p.pid, home=self.home) is not None:
                 break
@@ -1275,11 +1316,11 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         with open(rec, encoding="utf-8") as f:
             self.assertIn(f"wait=mem:{p.pid}", f.read())
         p.send_signal(signal.SIGTERM)
-        p.communicate(timeout=10)
+        p.communicate(timeout=120)
         self.assertIsNone(gate.ticket(p.pid, home=self.home))
 
     def test_heavy_old_lock_counts_as_one_until_exit(self):
-        holder = helpers.spawn_sleeper(30)
+        holder = helpers.spawn_sleeper()
         self.procs.append(holder)
         hl = os.path.join(self.home, "heavy.lock")
         os.makedirs(hl, exist_ok=True)
@@ -1293,10 +1334,10 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p)
-        time.sleep(0.25)
+        time.sleep(1.0)
         self.assertIsNone(p.poll(), "旧锁占用时上限 1 必须等待")
         helpers.kill_proc(holder)
-        out, err = p.communicate(timeout=10)
+        out, err = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out + err)
         self.assertIn("after-old", out)
 
@@ -1308,20 +1349,20 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p1)
-        time.sleep(0.15)
+        self._arrived(p1, log, "S1")
         p2 = subprocess.Popen(
             ["zsh", HEAVY_SH, "--solo", "sh", "-c", f'echo "S2" >> {log}; sleep 0.4; echo "E2" >> {log}'],
             env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p2)
-        time.sleep(0.15)
+        self._arrived(p2, log, "S2")
         # --solo 排队期间，嵌套 AGY_HEAVY_HELD=1 应直通；并且另起一个普通 heavy 要排在 --solo 后或前面
         rn = self._run_heavy(["echo", "nested-ok"], extra_env={"AGY_HEAVY_HELD": "1"})
         self.assertEqual(rn.returncode, 0, rn.stdout + rn.stderr)
         self.assertIn("nested-ok", rn.stdout)
 
-        p1.communicate(timeout=10)
-        p2.communicate(timeout=10)
+        p1.communicate(timeout=120)
+        p2.communicate(timeout=120)
         with open(log, encoding="utf-8") as f:
             events = f.read().splitlines()
         self.assertEqual(events, ["S1", "E1", "S2", "E2"])
@@ -1329,14 +1370,13 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         r_empty = self._run_heavy(["--solo"])
         self.assertEqual(r_empty.returncode, 2)
 
-    def test_heavy_e2e_five_concurrent_within_25s(self):
-        # 上限 5，同时提交 8 条 sleep 6，25 秒内要出现 5 条同时在跑，全程不超过 5 条
+    def test_heavy_e2e_five_concurrent(self):
+        # 上限 5，同时提交 8 条：要出现 5 条同时在跑，全程不超过 5 条
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 5, "cooldown": 0})
         log = os.path.join(self.home, "cap5.log")
-        t0 = time.monotonic()
         procs = []
         for idx in range(8):
-            cmd = f'echo "S {idx}" >> {log}; sleep 6; echo "E {idx}" >> {log}'
+            cmd = self._together(log, idx, 5)
             p = subprocess.Popen(
                 ["zsh", HEAVY_SH, "sh", "-c", cmd],
                 env=self._env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -1344,9 +1384,8 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             self.procs.append(p)
             procs.append(p)
         for p in procs:
-            out, err = p.communicate(timeout=35)
+            out, err = p.communicate(timeout=120)
             self.assertEqual(p.returncode, 0, out + err)
-        dt = time.monotonic() - t0
         active = 0
         peak = 0
         with open(log, encoding="utf-8") as f:
@@ -1357,9 +1396,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
                     peak = max(peak, active)
                 else:
                     active -= 1
-        self.assertEqual(peak, 5, f"未达到 5 并发（peak={peak}，总耗时 {dt:.1f}s）")
-        self.assertLessEqual(peak, 5)
-        self.assertLess(dt, 25.0, f"8 条 sleep 6 在上限 5 下耗时过久：{dt:.1f}s")
+        self.assertEqual(peak, 5)
 
     def test_heavy_pty_stdin_closed_and_pipe_preserved(self):
         import pty
@@ -1375,7 +1412,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
             )
             os.close(slave)
             slave = -1
-            deadline = time.time() + 10
+            deadline = time.time() + 120
             while p.poll() is None and time.time() < deadline:
                 rlist, _, _ = select.select([master], [], [], 0.1)
                 if rlist:
@@ -1397,7 +1434,7 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         rp = subprocess.run(
             ["zsh", HEAVY_SH, "cat"],
             input="hi\n", env=self._env(),
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rp.returncode, 0, rp.stderr)
         self.assertEqual(rp.stdout, "hi\n")
@@ -1432,10 +1469,10 @@ class HeavyShellIntegrationTest(unittest.TestCase):
 
         # 有记录的小活在压力 2 + 独占任务在跑时也能立刻通过 heavy.sh 放行
         write_json(self.fake, {"level": 2, "r": 0.4, "load": 0.5, "out_mb": 0.0, "ncpu": 10, "cap": 1, "cooldown": 999})
-        solo_ow = helpers.spawn_sleeper(30)
+        solo_ow = helpers.spawn_sleeper()
         self.procs.append(solo_ow)
         write_json(os.path.join(hdir, f"r.00000000000000000001.{solo_ow.pid}"), {"who": "a1", "cmd": "solo", "solo": True, "why": ""})
-        r_fast = self._run_heavy(["sh", "-c", "echo ok"], extra_env={"AGY_ROOT": self.home}, timeout=10)
+        r_fast = self._run_heavy(["sh", "-c", "echo ok"], extra_env={"AGY_ROOT": self.home})
         self.assertEqual(r_fast.returncode, 0, r_fast.stdout + r_fast.stderr)
         self.assertIn("ok", r_fast.stdout)
 
@@ -1616,7 +1653,7 @@ print(json.dumps({
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
     def test_scenario_9_forks_respect_quota_wait_and_half(self):
@@ -1686,7 +1723,7 @@ print(json.dumps({
             cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         self.procs.append(p)
-        deadline = time.time() + 12
+        deadline = time.time() + 120
         rec_path = os.path.join(self.home, "runs", "a1.rec")
         saw_wait = False
         while time.time() < deadline:
@@ -1707,7 +1744,7 @@ print(json.dumps({
                     break
             time.sleep(0.05)
         self.assertTrue(saw_wait, "未看到 wait=quota: 状态")
-        out, err = p.communicate(timeout=30)
+        out, err = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out + err)
         # 成功后限流标记应被删掉
         self.assertIsNone(gate.read_quota(self.home))

@@ -41,7 +41,7 @@ def strip_user_data(text, user_strings):
     return out
 
 
-def read_pty_until(fd, needle, timeout=10.0):
+def read_pty_until(fd, needle, timeout=120.0):
     buf = b""
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -57,6 +57,8 @@ def read_pty_until(fd, needle, timeout=10.0):
         buf += chunk
         if needle.encode("utf-8") in buf:
             break
+    else:
+        raise AssertionError(f"没等到「{needle}」：{buf!r}")
     return buf.decode("utf-8", "replace")
 
 
@@ -85,7 +87,7 @@ class AgyctlFullTest(unittest.TestCase):
         helpers.rmtree_safe(self.bin_dir)
 
     def _spawn_sleep(self):
-        p = helpers.spawn_sleeper(120)
+        p = helpers.spawn_sleeper()
         self.procs.append(p)
         return p
 
@@ -191,12 +193,13 @@ class AgyctlFullTest(unittest.TestCase):
             "model": "fake-model-a", "effort": "xhigh",
         })
 
-    def _run(self, args, cwd=None, extra_env=None, input_text=None, exe=None, timeout=15):
+    def _run(self, args, cwd=None, extra_env=None, input_text=None, exe=None, timeout=120):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=extra_env)
         return subprocess.run(
             [exe or AGYCTL, *args],
-            cwd=cwd or self.outside, env=env, input=input_text,
-            capture_output=True, text=True, timeout=timeout,
+            cwd=cwd or self.outside, env=env, capture_output=True, text=True, timeout=timeout,
+            # tell 没给内容会去读标准输入，不能让它接着外面的
+            **({"stdin": subprocess.DEVNULL} if input_text is None else {"input": input_text}),
         )
 
     def test_symlink_and_help_and_no_args_overview(self):
@@ -243,9 +246,9 @@ class AgyctlFullTest(unittest.TestCase):
         )
         os.close(slave)
         try:
-            out = read_pty_until(master, "Tasks", timeout=10)
+            out = read_pty_until(master, "Tasks")
             os.write(master, b"q")
-            deadline = time.time() + 10
+            deadline = time.time() + 120
             while proc.poll() is None and time.time() < deadline:
                 r, _, _ = select.select([master], [], [], 0.1)
                 if r:
@@ -256,11 +259,11 @@ class AgyctlFullTest(unittest.TestCase):
                     if not chunk:
                         break
                     out += chunk.decode("utf-8", "replace")
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=120)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=120)
             os.close(master)
         self.assertEqual(rc, 0, out)
         self.assertIn("Tasks", out)
@@ -279,7 +282,7 @@ class AgyctlFullTest(unittest.TestCase):
         rs = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "status.sh"), "a1"],
             cwd=self.outside, env=helpers.clean_env(self.home, path_prefix=[self.bin_dir]),
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rs.returncode, 0)
         self.assertEqual(_norm_elapsed(ra.stdout), _norm_elapsed(rs.stdout))
@@ -324,7 +327,7 @@ class AgyctlFullTest(unittest.TestCase):
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "tell.sh"), "a1", "会话留言"],
             cwd=self.outside,
             env=helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"CLAUDE_CODE_SESSION_ID": "sess-99998888"}),
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rt.returncode, 0, rt.stdout + rt.stderr)
         with open(inbox, encoding="utf-8") as f:
@@ -351,11 +354,11 @@ class AgyctlFullTest(unittest.TestCase):
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         os.close(slave)
-        prompt = read_pty_until(master, "Stop this run?", timeout=10)
+        prompt = read_pty_until(master, "Stop this task?")
         os.write(master, b"n\n")
-        rest = read_pty_until(master, "Canceled.", timeout=10)
+        rest = read_pty_until(master, "Canceled.")
         os.close(master)
-        self.assertEqual(proc.wait(timeout=10), 0)
+        self.assertEqual(proc.wait(timeout=120), 0)
         self.assertIn("lead-batch", prompt)
         self.assertIn("With forks: a8 (sub1)", prompt)
         self.assertIn("Canceled.", rest)
@@ -367,15 +370,15 @@ class AgyctlFullTest(unittest.TestCase):
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         os.close(slave)
-        read_pty_until(master, "Stop this run?", timeout=10)
+        read_pty_until(master, "Stop this task?")
         os.write(master, b"y\n")
-        out2 = read_pty_until(master, "Stopped", timeout=20)
+        out2 = read_pty_until(master, "Stopped")
         os.close(master)
-        self.assertEqual(proc2.wait(timeout=20), 0)
+        self.assertEqual(proc2.wait(timeout=120), 0)
         self.assertIn("Stopped a7 and forks a8 (sub1).", out2)
 
         # 带 -y 停掉 a1
-        ry = self._run(["stop", "a1", "-y"], timeout=25)
+        ry = self._run(["stop", "a1", "-y"], timeout=120)
         self.assertEqual(ry.returncode, 0, ry.stderr)
         self.assertIn("Stopped a1", ry.stdout)
 
@@ -385,7 +388,7 @@ class AgyctlFullTest(unittest.TestCase):
         self.assertFalse(has_chinese(rd.stderr), rd.stderr)
         rs = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-stop.sh"), "a4"],
-            cwd=self.outside, env=env, capture_output=True, text=True, timeout=10,
+            cwd=self.outside, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rs.returncode, 0)
         self.assertIn("already stopped", rs.stdout)
@@ -407,7 +410,7 @@ class AgyctlFullTest(unittest.TestCase):
         rw = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-wait.sh"), "a4"],
             cwd=self.outside, env=helpers.clean_env(self.home, path_prefix=[self.bin_dir]),
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rw.returncode, 0)
         self.assertEqual(r_done.stdout, rw.stdout)
@@ -429,7 +432,7 @@ class AgyctlFullTest(unittest.TestCase):
         with open(rec, "a", encoding="utf-8") as f:
             f.write(f"end={int(time.time())}\nrc=0\n")
         helpers.kill_proc(p_short)
-        out, err = waiter.communicate(timeout=10)
+        out, err = waiter.communicate(timeout=120)
         self.assertEqual(waiter.returncode, 0, out + err)
 
         # 出错路径
@@ -447,8 +450,8 @@ class AgyctlFullTest(unittest.TestCase):
         self.assertIn("start demo line1", r.stdout)
         self.assertIn("line2", r.stdout)
 
-        # -f 跟着刷新到结束（等读到第一行输出再追加，最多等 10 秒避免卡死）
-        def _read_first_line(proc, timeout=10.0):
+        # -f 跟着刷新到结束（等读到第一行输出再追加，最多等 2 分钟避免卡死）
+        def _read_first_line(proc, timeout=120.0):
             fd = proc.stdout.fileno()
             buf = b""
             deadline = time.time() + timeout
@@ -471,11 +474,11 @@ class AgyctlFullTest(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
-            first_line, timed_out = _read_first_line(proc, timeout=10.0)
+            first_line, timed_out = _read_first_line(proc)
             if timed_out or not first_line:
                 if proc.poll() is None:
                     proc.kill()
-                    proc.wait(timeout=5)
+                    proc.wait(timeout=120)
                 err_txt = proc.stderr.read().decode("utf-8", "replace")
                 self.fail(f"log -f initial line failed (timed_out={timed_out}); rc={proc.poll()} stderr={err_txt!r}")
             now = int(time.time())
@@ -486,7 +489,7 @@ class AgyctlFullTest(unittest.TestCase):
             time.sleep(0.3)
             with open(os.path.join(self.home, "runs", "a1.rec"), "a", encoding="utf-8") as f:
                 f.write(f"end={now}\nrc=0\n")
-            rest_b, err_b = proc.communicate(timeout=10)
+            rest_b, err_b = proc.communicate(timeout=120)
             out = first_line + rest_b.decode("utf-8", "replace")
             err = err_b.decode("utf-8", "replace")
             self.assertEqual(proc.returncode, 0, err)
@@ -495,32 +498,32 @@ class AgyctlFullTest(unittest.TestCase):
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=120)
             proc.stdout.close()
             proc.stderr.close()
 
-        # -f 收到 SIGINT（Ctrl-C）不报错、退出码 0（读到第一行输出再发，最多等 10 秒）
+        # -f 收到 SIGINT（Ctrl-C）不报错、退出码 0（读到第一行输出再发，最多等 2 分钟）
         proc2 = subprocess.Popen(
             [AGYCTL, "log", "a3", "-f"], cwd=self.outside, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         try:
-            first2, timed_out2 = _read_first_line(proc2, timeout=10.0)
+            first2, timed_out2 = _read_first_line(proc2)
             if timed_out2 or not first2:
                 if proc2.poll() is None:
                     proc2.kill()
-                    proc2.wait(timeout=5)
+                    proc2.wait(timeout=120)
                 err2_txt = proc2.stderr.read().decode("utf-8", "replace")
                 self.fail(f"log -f (a3) initial line failed (timed_out={timed_out2}); rc={proc2.poll()} stderr={err2_txt!r}")
             proc2.send_signal(signal.SIGINT)
-            _, err2_b = proc2.communicate(timeout=10)
+            _, err2_b = proc2.communicate(timeout=120)
             err2 = err2_b.decode("utf-8", "replace")
             self.assertEqual(proc2.returncode, 0, err2)
             self.assertNotIn("Traceback", err2)
         finally:
             if proc2.poll() is None:
                 proc2.kill()
-                proc2.wait(timeout=5)
+                proc2.wait(timeout=120)
             proc2.stdout.close()
             proc2.stderr.close()
 
@@ -813,7 +816,7 @@ class AgyctlFullTest(unittest.TestCase):
         ]
         for args, cwd, stdin_data in commands:
             with self.subTest(args=args, cwd=cwd):
-                r = self._run(args, cwd=cwd, input_text=stdin_data, timeout=25)
+                r = self._run(args, cwd=cwd, input_text=stdin_data, timeout=120)
                 cleaned = strip_user_data(r.stdout + "\n" + r.stderr, user_data + ["完成汇报第一行"])
                 self.assertFalse(has_chinese(cleaned), f"CJK found in {args!r}:\n{cleaned}")
 
@@ -828,7 +831,7 @@ class AgyctlFullTest(unittest.TestCase):
             r = subprocess.run(
                 ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, mod), *bad_args],
                 cwd=self.outside, env=helpers.clean_env(self.home, path_prefix=[self.bin_dir]),
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=120,
             )
             cleaned = strip_user_data(r.stdout + "\n" + r.stderr, bad_args)
             self.assertFalse(has_chinese(cleaned), f"CJK found in {mod} {bad_args!r}:\n{cleaned}")
@@ -975,7 +978,7 @@ class AgyctlFullTest(unittest.TestCase):
                         ["zsh", os.path.join(helpers.SCRIPTS_DIR, "status.sh"), "a1"],
                         cwd=self.outside,
                         env=helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=env),
-                        capture_output=True, text=True, timeout=10,
+                        capture_output=True, text=True, timeout=120,
                     )
                     self.assertEqual(_norm_elapsed(rd.stdout), _norm_elapsed(rs_sh.stdout))
                     for ln in rd.stdout.splitlines():
@@ -1033,11 +1036,11 @@ class AgyctlFullTest(unittest.TestCase):
         )
         os.close(slave)
         try:
-            out = read_pty_until(master, "Roles", timeout=10)
+            out = read_pty_until(master, "Roles")
             os.write(master, b"G")
-            out += read_pty_until(master, "Language", timeout=10)
+            out += read_pty_until(master, "Language")
             os.write(master, b"q")
-            deadline = time.time() + 10
+            deadline = time.time() + 120
             while proc.poll() is None and time.time() < deadline:
                 r, _, _ = select.select([master], [], [], 0.1)
                 if r:
@@ -1048,11 +1051,11 @@ class AgyctlFullTest(unittest.TestCase):
                     if not chunk:
                         break
                     out += chunk.decode("utf-8", "replace")
-            rc = proc.wait(timeout=5)
+            rc = proc.wait(timeout=120)
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+                proc.wait(timeout=120)
             os.close(master)
         self.assertEqual(rc, 0, out)
         self.assertIn("Roles", out)
