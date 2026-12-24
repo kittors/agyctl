@@ -25,6 +25,8 @@ GAP_RE = re.compile(
     r"|待后续|留到|\bnot (?:met|run|done|tested|verified)\b|\bfail(?:s|ed|ing)?\b|\bskipped\b",
     re.I,
 )
+# 汇报固定格式第 6 项的小标题，每份汇报都有，不是真的没做完
+GAP_TITLE = "没做完或拿不准的地方"
 # 说的是「没有失败」「0 failed」「fail 0」，不算
 _NONE = r"(?:fail(?:s|ed|ures?)?|skip(?:s|ped)?)"
 GAP_OK_RE = re.compile(rf"\b(?:0|no) {_NONE}\b|\b{_NONE}\s*[:=]?\s*0\b|没有(?:失败|跳过)", re.I)
@@ -94,7 +96,7 @@ def gaps(report):
     found = []
     for line in report.splitlines():
         s = line.strip(" -*•\t")
-        if s and GAP_RE.search(GAP_OK_RE.sub("", s)):
+        if s and GAP_RE.search(GAP_OK_RE.sub("", s.replace(GAP_TITLE, ""))):
             found.append("汇报里写着：" + _cut(s))
     return found
 
@@ -160,7 +162,9 @@ def build(brief_path, base, found):
         "只用键盘、只用手指行不行；没权限的人看到什么；把已有内容清空再保存行不行。",
         f"3. 原来有的：看 {diff} 里删掉和改名的东西（元素、类名、文案、接口、配置），逐个搜还有谁在用，测试脚本也算，一起改好。"
         "原来能做的事一件不能少，旧写法不留两份。",
-        "4. 测试：新断言放在改之前的代码上要会失败；不放宽、不跳过、不改口径。",
+        "4. 测试：新断言放在改之前的代码上要会失败；不放宽、不跳过、不改口径。"
+        "有没过的，找出真正原因改掉，再跑到通过：同一个用例失败两次就不是机器忙，多半是把首次加载、动画、排队的时间算进了断言的等待时间；"
+        "没有开工前也失败的证据，就当成是自己改坏的。",
     ]
     if found:
         lines += ["", "脚本已经查到这些，先处理："]
@@ -169,7 +173,7 @@ def build(brief_path, base, found):
             lines.append(f"- 另有 {len(found) - MAX_FOUND} 条同类的，一起看")
     lines += [
         "",
-        "限制：只改本批范围里的。以看代码为主，只重跑改到的那几个测试，整套的不再跑；没动界面就不重拍图。"
+        "限制：只改本批范围里的。以看代码为主，只重跑改到的那几个测试；已经通过的整套不再跑，没通过的改好后再跑一遍。没动界面就不重拍图。"
         "不提问，拿不准的写进汇报第 6 项。改完提交。",
         "最后按规定格式重写完整汇报：它会替换上一份，前面做过的也要写全。自查的过程不用写，只写结果。没什么要改，也要写完整汇报。",
     ]

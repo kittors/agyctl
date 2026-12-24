@@ -31,7 +31,7 @@ class SelfCheckTest(unittest.TestCase):
         self._git("add", name)
         self._git("commit", "-qm", "feat: x")
 
-    def _setup(self, brief="# 任务\n", report="1. 达到：都做完了\n" + "说明" * 60, rec=(), steps=()):
+    def _setup(self, brief="# 任务\n", report="1. 达到：都做完了\n6. **没做完或拿不准的地方，以及原因**\n- 无\n" + "说明" * 60, rec=(), steps=()):
         with open(os.path.join(self.state, "b.md"), "w", encoding="utf-8") as f:
             f.write(brief)
         with open(os.path.join(self.state, "b.json"), "w", encoding="utf-8") as f:
@@ -89,6 +89,21 @@ class SelfCheckTest(unittest.TestCase):
             [x.split("：", 1)[1] for x in selfcheck.gaps(report)],
             ["没达到：E2E 65/66", "基线存量问题未重跑", "另一组 pass 3，fail 10"],
         )
+
+    def test_report_heading_is_not_a_gap(self):
+        """固定格式第 6 项的小标题里就有「没做完」，每份汇报都有；标题后面写的内容照样算。"""
+        with open(os.path.join(helpers.REPO_ROOT, "references", "agy-rules.md"), encoding="utf-8") as f:
+            self.assertIn("6. " + selfcheck.GAP_TITLE, f.read())
+        self.assertEqual(selfcheck.gaps("6. **没做完或拿不准的地方及原因**：\n- 无"), [])
+        self.assertEqual(len(selfcheck.gaps("6. 没做完或拿不准的地方：手机宽度没测")), 1)
+
+    def test_failed_suite_may_run_again(self):
+        """整套没过的要让它查清原因再跑一遍，不能一边列出缺口一边不让重跑。"""
+        self._commit("a.py", "x = 1\n")
+        self._setup(report="没达到：整套全过，剩 3 个失败，原因是机器忙\n" + "说明" * 60)
+        text = self._prompt()
+        self.assertIn("- 汇报里写着：没达到：整套全过", text)
+        self.assertIn("已经通过的整套不再跑，没通过的改好后再跑一遍", text)
 
     def test_deleted_assertion_and_signature_are_reported(self):
         self._commit("tests/test_a.py", "def test_a():\n    assert run() == 1\n")
