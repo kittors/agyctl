@@ -199,7 +199,7 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 
 - **Tasks run without permission prompts.** `agy` is started with `--dangerously-skip-permissions`, because nobody is there to answer. It can run any command your user account can, so only use it where you accept that.
 - **The push block prevents accidents, not intent.** While `agy` runs, `git push` is redirected to a helper that always fails. A model that tries to get around it could.
-- **Read-only runs on `agy` are checked, not sandboxed.** Plans, reviews and questions are told to leave the repository alone, and the script reports it if anything changed. On `codex` and `claude` they use those tools' own read-only modes.
+- **Read-only runs on `agy` are checked, not sandboxed.** Plans, reviews and questions are told to leave the repository alone, and the script reports any change they might have made. On `codex` and `claude` they use those tools' own read-only modes.
 - **`agy --sandbox` is not used.** In our tests it broke Go builds and local network tests, and still allowed writes to the home directory.
 - **Some things always need your approval:** deleting data, loosening CI or quality checks, and widening allowlists. This is a rule in the prompts and isn't enforced by code.
 

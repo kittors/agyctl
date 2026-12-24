@@ -37,6 +37,21 @@ def write_json(path, obj):
 
 
 class GatePureTest(unittest.TestCase):
+    def test_only_network_errors_are_retried(self):
+        d = helpers.make_temp_dir("agy-gate-net-")
+        self.addCleanup(helpers.rmtree_safe, d)
+        log = os.path.join(d, "b.log")
+        start = "start 2026-12-24 09:35:53 code=a1 model=m effort=high worker_context=0 timeout=0s resume=无\n"
+        for tail, is_net in (
+            ("unknown model: m\n", False),  # 启动行里的 timeout=0s 不算断网
+            ("dial tcp: i/o timeout\n", True),
+            ("connection reset by peer\n--- net retry 1 ---\nunknown model: m\n", False),
+            ("connection reset by peer\n--- self check ---\ncannot open the session\n", False),
+        ):
+            with open(log, "w", encoding="utf-8") as f:
+                f.write(start + tail)
+            self.assertEqual(gate.net_note(log)["is_net"], is_net, tail)
+
     def test_caps_table(self):
         cases = [
             # (ncpu, mem_gb, mode, heavy, forks)

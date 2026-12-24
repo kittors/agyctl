@@ -106,27 +106,18 @@ PY
 }
 
 take_ask_slot() {
-  local who=$1 slot dir pid
+  local who=$1 slot dir
   while true; do
     for slot in $(seq 1 "$ASK_MAX_SLOTS"); do
       dir="$AGY_HOME/locks/ask-slot-$slot"
       if mkdir "$dir" 2>/dev/null; then
-        print $$ > "$dir/pid"
-        print -r -- "$who" > "$dir/who"
+        own_lock "$dir" "$who"
         HELD_SLOT="$dir"
         return 0
       fi
-      pid=$(cat "$dir/pid" 2>/dev/null)
-      if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then
-        rm -rf "$dir"
-        continue
-      fi
-      if [[ -z $pid && -n $(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null) ]]; then
-        rm -rf "$dir"
-        continue
-      fi
+      lock_stale "$dir" && rm -rf "$dir"
     done
-    sleep 0.08
+    sleep 0.5
   done
 }
 
@@ -218,6 +209,9 @@ ${q_text}"
   if [[ $snap_before != "$snap_after" ]]; then
     if (( other_active )); then
       print -r -- "INFO repo changed while another agy is active in same dir" >> "$log_file"
+    elif [[ -s $RUNS/$CODE.steps ]] && ! grep -q '"w": 1' "$RUNS/$CODE.steps"; then
+      # 它从头到尾只读过，改动来自老板会话或你自己，答案照样可信
+      print -r -- "INFO repo changed during ask run, but every step was read-only" >> "$log_file"
     else
       dirty_repo=1
       print -r -- "WARN repo modified during read-only ask run" >> "$log_file"

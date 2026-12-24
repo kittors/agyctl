@@ -1968,8 +1968,9 @@ def net_note(log_path, rec_path=""):
             text = f.read()
     except OSError:
         return {"is_net": False, "err": ""}
-    # 只看最后一次重试/启动之后的日志，避免旧断网记录污染后续非网络错误
-    parts = re.split(r"(?m)^(?:--- net retry \d+ ---|start \d{4}-\d{2}-\d{2} )", text)
+    # 只看最后一次重试/启动之后的日志，避免旧断网记录污染后续非网络错误。
+    # 启动那行要整行去掉：里面的 timeout=0s 会命中断网规则，以前什么错都被当成断网重试
+    parts = re.split(r"(?m)^(?:--- net retry \d+ ---|--- self check ---|start \d{4}-\d{2}-\d{2} .*)$", text)
     recent = parts[-1] if parts else text
     err = parse_agy_error(recent)
     if not is_net_error(err=err, log_text=recent):

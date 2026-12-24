@@ -254,6 +254,19 @@ def test_mark(su):
     return {"test": 1, "tests": files} if files else {"test": 1}
 
 
+_READ_TOOL_RE = re.compile(r"(?:^|_)(?:read|view|list|search|find|outline|slices|fetch)(?:_|$)|^manage_task$")
+
+
+def write_mark(su):
+    """问答是只读的：记下这一步有没有可能写过东西（w=1）。期间仓库变了，就靠它分清是问答改的还是别人改的。"""
+    info = su.get("tool_info") or {}
+    name = (su.get("tool_name") or info.get("name") or "").lower()
+    if name.endswith(("run_command", "command")):
+        params = info.get("parameters") or {}
+        return {"w": 0 if cmdparse.reads_only(params.get("CommandLine") or params.get("Command")) else 1}
+    return {"w": 0 if _READ_TOOL_RE.search(name) else 1}
+
+
 def last_line(output):
     if not isinstance(output, str):
         return ""
@@ -317,6 +330,7 @@ def main(argv=None):
     last_msg = ""
     last_todo = None
     beat, beat_at = os.path.join(runs, code + ".beat"), 0.0
+    marks = write_mark if code.startswith("q") else test_mark  # 问答看有没有写过，干活看测了哪些
     used = {}  # 每一步的用量（不含缓存读），和记账一个口径
     budget = _budget(rec)
     for raw in iter(sys.stdin.buffer.readline, b""):
@@ -382,11 +396,11 @@ def main(argv=None):
                             subs += 1
                             desc = "[子代理] " + desc
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **test_mark(su)}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **marks(su)}, ensure_ascii=False))
                     elif desc != started[idx] and started[idx].count(" ") == 0:
                         # 第一次只拿到工具名，参数后到：补上说明
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "d": desc, **test_mark(su)}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "d": desc, **marks(su)}, ensure_ascii=False))
                 elif state in ("DONE", "ERROR"):
                     dur = su.get("duration_seconds")
                     info = su.get("tool_info") or {}

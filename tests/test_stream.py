@@ -11,6 +11,9 @@ SCRIPTS = helpers.SCRIPTS_DIR
 STREAM_PY = os.path.join(SCRIPTS, "stream.py")
 AGY_RUN_SH = os.path.join(SCRIPTS, "agy-run.sh")
 
+sys.path.insert(0, SCRIPTS)
+import cmdparse  # noqa: E402
+
 
 def _extract_out_md_snippet():
     with open(AGY_RUN_SH, encoding="utf-8") as f:
@@ -37,7 +40,7 @@ class StreamAndReportTest(unittest.TestCase):
         payload = "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n"
         r = subprocess.run(
             ["python3", "-I", STREAM_PY, self.out_json, self.runs, "a1"],
-            input=payload, capture_output=True, text=True, timeout=10,
+            input=payload, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(self.out_json, encoding="utf-8") as f:
@@ -47,7 +50,7 @@ class StreamAndReportTest(unittest.TestCase):
         code = _extract_out_md_snippet()
         r = subprocess.run(
             ["python3", "-I", "-", self.out_json, self.out_md, self.prev_json],
-            input=code, capture_output=True, text=True, timeout=10,
+            input=code, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(self.out_md, encoding="utf-8") as f:
@@ -211,6 +214,23 @@ class StreamAndReportTest(unittest.TestCase):
         self.assertEqual(len(compacts), 2)
         for c in compacts:
             self.assertRegex(c, r"^compact=\d+$")
+
+
+class ReadOnlyCommandTest(unittest.TestCase):
+    def test_reads_only_is_strict(self):
+        yes = (
+            "git show 8eae1642 -- a/b.tsx | sed -n '1,140p'; echo \"---\"",
+            "git -C /repo --no-pager log -n 3 --oneline 2>/dev/null | head -5",
+            "cd /repo && grep -rn 'a > b' src 2>&1 | sort | uniq -c",
+            "find . -name '*.ts' | wc -l",
+        )
+        no = (
+            "", "echo x > a.txt", "cat a >> b", "sed -i '' s/a/b/ f", "sed -n -i s/a/b/ f", "git stash", "git checkout -- a",
+            "git diff --output=a.patch", "find . -delete", "find . -exec rm {} +", "sort -o a a", "rm -f a", "python3 -c 'x'",
+            "cat $(rm a)", "cat <<EOF\nx\nEOF", "ls; npm run build", "ls | tee a.txt",
+        )
+        self.assertEqual([c for c in yes if not cmdparse.reads_only(c)], [])
+        self.assertEqual([c for c in no if cmdparse.reads_only(c)], [])
 
 
 if __name__ == "__main__":

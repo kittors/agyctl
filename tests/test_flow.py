@@ -1681,6 +1681,17 @@ sys.exit(real.returncode)
         helpers.write_exec(os.path.join(ps_dir, "ps"), script)
         return ps_dir
 
+    def test_guard_returns_as_soon_as_agy_exits(self):
+        runs = os.path.join(self.home, "runs")
+        os.makedirs(runs, exist_ok=True)
+        t0 = time.monotonic()
+        rc = watch.exec_with_guard(
+            os.path.join(self.home, "o.json"), runs, "a1", os.path.join(self.home, "o.log"),
+            ["sh", "-c", "sleep 0.3; exit 3"], poll_sec=60,
+        )
+        self.assertEqual(rc, 3)
+        self.assertLess(time.monotonic() - t0, 30)
+
     def test_stall_guard_recovers_and_does_not_false_trigger(self):
         res_file = os.path.join(self.home, "resident.pids")
         ps_dir = self._make_fake_ps_dir(res_file)

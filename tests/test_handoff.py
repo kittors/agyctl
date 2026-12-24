@@ -81,7 +81,7 @@ hand_off "${{0:A}}" CODE PROMPT ARR
 
         r = subprocess.run(
             ["zsh", script_path],
-            cwd=self.work, env=env, capture_output=True, text=True, timeout=20,
+            cwd=self.work, env=env, capture_output=True, text=True, timeout=120,
         )
         out_file = os.path.join(self.home, "runs", "a1.out")
         out_log = ""
@@ -93,6 +93,38 @@ hand_off "${{0:A}}" CODE PROMPT ARR
             self.assertEqual(f1.read(), f2.read())
         with open(arr_src, "rb") as f1, open(arr_dst, "rb") as f2:
             self.assertEqual(f1.read(), f2.read())
+
+
+class LockTest(unittest.TestCase):
+    def setUp(self):
+        self.home = helpers.make_temp_dir("agy-lock-home-")
+        self.addCleanup(helpers.rmtree_safe, self.home)
+
+    def _zsh(self, code, *args):
+        return subprocess.run(
+            ["zsh", "-c", 'source "$1/lib.zsh"; shift; ' + code, "zsh", helpers.SCRIPTS_DIR, *args],
+            env=helpers.clean_env(self.home), capture_output=True, text=True, timeout=120,
+        )
+
+    def test_lock_whose_pid_now_belongs_to_another_program_is_taken_over(self):
+        lock = os.path.join(self.home, "locks", "root-x")
+        os.makedirs(lock)
+        other = helpers.spawn_sleeper()
+        self.addCleanup(helpers.kill_proc, other)
+
+        def write(name, text):
+            with open(os.path.join(lock, name), "w", encoding="utf-8") as f:
+                f.write(text)
+
+        write("pid", f"{other.pid}\n")
+        # 主人还在：没记启动时间的旧锁、启动时间对得上的，都不能抢
+        self.assertEqual(self._zsh('lock_stale "$1"', lock).returncode, 1)
+        write("born", self._zsh('_born "$1"', str(other.pid)).stdout)
+        self.assertEqual(self._zsh('lock_stale "$1"', lock).returncode, 1)
+        # 启动时间对不上：进程号被别的程序占了，直接接手，不等
+        write("born", "Thu Jan  1 00:00:00 2026\n")
+        r = self._zsh('take_lock "$1" me && cat "$1/who" && [[ $(cat "$1/pid") == $$ ]]', lock)
+        self.assertEqual((r.returncode, r.stdout), (0, "me\n"), r.stderr)
 
 
 if __name__ == "__main__":

@@ -482,7 +482,15 @@ def exec_with_guard(out_json, runs_dir, code, log_path, cmd_argv, stall_sec=None
             rc = agy_proc.poll()
             if rc is not None:
                 break
-            time.sleep(poll)
+            # 小步睡：agy 一退出、或收到停止信号就往下走，不等满一个间隔
+            nap_end = time.monotonic() + poll
+            while not stop_sig[0] and agy_proc.poll() is None:
+                left = nap_end - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(0.25, left))
+            if stop_sig[0]:
+                continue
             rc = agy_proc.poll()
             if rc is not None:
                 break

@@ -140,21 +140,33 @@ rec_usage() {
   use_note="（缓存读 ${cache_read}，请求 ${calls} 次，约 \$${cost}）"
 }
 
+# 进程的启动时间；时区和语言固定住，前后两次才能比
+_born() { TZ=UTC0 LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null; }
+own_lock() { _born $$ > "$1/born"; print $$ > "$1/pid"; print -r -- "$2" > "$1/who"; }
+# 锁的主人不在了就算失效：进程没了；进程号已经是别的程序（强杀或重启留下的锁，不认出来会一直等）；建了目录却超过 1 分钟没写进程号
+lock_stale() {
+  local dir=$1 pid born now
+  pid=$(cat "$dir/pid" 2>/dev/null)
+  if [[ -z $pid ]]; then
+    [[ -n $(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null) ]]
+    return
+  fi
+  kill -0 "$pid" 2>/dev/null || return 0
+  born=$(cat "$dir/born" 2>/dev/null) now=$(_born "$pid")
+  [[ -n $born && -n $now && $born != "$now" ]]
+}
 # 目录锁：拿不到就排队等，持有的进程不在了就清掉旧锁。$1 锁目录，$2 写给排队的人看的说明。
 take_lock() {
-  local dir=$1 who=$2 pid
+  local dir=$1 who=$2
   local parent=${dir:h}
   integer n=0
   while ! mkdir "$dir" 2>/dev/null; do
     [[ -d $parent ]] || { print -u2 -r -- "锁目录父路径已不存在：$parent"; return 1; }
-    pid=$(cat "$dir/pid" 2>/dev/null)
-    if [[ -n $pid ]] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$dir"; continue; fi
-    if [[ -z $pid && -n $(find "$dir" -maxdepth 0 -mmin +1 2>/dev/null) ]]; then rm -rf "$dir"; continue; fi
+    if lock_stale "$dir"; then rm -rf "$dir"; continue; fi
     (( n++ == 0 )) && print -r -- "排队：$(cat "$dir/who" 2>/dev/null) 还在跑"
     sleep 10
   done
-  print $$ > "$dir/pid"
-  print -r -- "$who" > "$dir/who"
+  own_lock "$dir" "$who"
 }
 drop_lock() { [[ $(cat "$1/pid" 2>/dev/null) == $$ ]] && rm -rf "$1"; return 0; }
 
