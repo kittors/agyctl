@@ -65,6 +65,28 @@ def read_pty_until(fd, needle, timeout=120.0):
     return buf.decode("utf-8", "replace")
 
 
+def read_pty_to_exit(fd, proc, timeout=120.0):
+    """读到命令退出再关终端。看到想要的字就关的话，命令后面几行写不出去，会以 120 退出。"""
+    buf = b""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ended = proc.poll() is not None
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            buf += chunk
+        elif ended:
+            break
+    rc = proc.wait(timeout=max(1.0, deadline - time.time()))
+    os.close(fd)
+    return rc, buf.decode("utf-8", "replace")
+
+
 def load_agyctl():
     """agyctl 没有 .py 后缀，按源码文件加载成模块。"""
     loader = importlib.machinery.SourceFileLoader("agyctl_mod", AGYCTL)
@@ -367,9 +389,8 @@ class AgyctlFullTest(unittest.TestCase):
         os.close(slave)
         prompt = read_pty_until(master, "Stop this task?")
         os.write(master, b"n\n")
-        rest = read_pty_until(master, "Canceled.")
-        os.close(master)
-        self.assertEqual(proc.wait(timeout=120), 0)
+        rc, rest = read_pty_to_exit(master, proc)
+        self.assertEqual(rc, 0, rest)
         self.assertIn("lead-batch", prompt)
         self.assertIn("With forks: a8 (sub1)", prompt)
         self.assertIn("Canceled.", rest)
@@ -383,9 +404,8 @@ class AgyctlFullTest(unittest.TestCase):
         os.close(slave)
         read_pty_until(master, "Stop this task?")
         os.write(master, b"y\n")
-        out2 = read_pty_until(master, "Stopped")
-        os.close(master)
-        self.assertEqual(proc2.wait(timeout=120), 0)
+        rc2, out2 = read_pty_to_exit(master, proc2)
+        self.assertEqual(rc2, 0, out2)
         self.assertIn("Stopped a7 and forks a8 (sub1).", out2)
 
         # 带 -y 停掉 a1
