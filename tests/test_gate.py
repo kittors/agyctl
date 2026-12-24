@@ -375,6 +375,8 @@ class GatePureTest(unittest.TestCase):
         )
         parsed = gate.parse_time_output(sample_time)
         self.assertEqual(parsed, {"mem": 13467648, "cpu": 0.03, "wall": 0.20})
+        # 内存紧时常驻内存只剩零头，两个数取大的
+        self.assertEqual(gate.parse_time_output(sample_time.replace(" 6848968 ", " 906848968 "))["mem"], 906848968)
         self.assertIsNone(gate.parse_time_output("no stats here"))
 
         tmp = helpers.make_temp_dir("agy-cost-")
@@ -1083,6 +1085,79 @@ class GateProcessTest(unittest.TestCase):
         # 清空 entries 时删除 .cpu
         self.assertEqual(gate.update_cpu_stuck(hdir, [], t0 + 1000.0), {})
         self.assertFalse(os.path.exists(cpu_path))
+
+    def test_memory_of_running_job_counts_compressed_pages(self):
+        """内存按真实占用算：ps 的 rss 在内存紧时只剩零头，会把重活看成轻活。"""
+        from unittest import mock
+
+        code = "import sys, time; x = bytearray(b'1') * (96 << 20); del x; print('ok', flush=True); time.sleep(900)"
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.procs.append(p)
+        self.assertEqual(p.stdout.readline(), "ok\n")
+        mem = gate._snapshot_proc_trees([p.pid])[str(p.pid)][2]
+        self.assertGreater(mem, 90 << 20)  # 已经释放了，用过的峰值也要算
+        self.assertLess(mem, 400 << 20)
+        self.assertEqual(gate._peak_footprint([99999999]), 0)  # 刚退出的跳过
+        with mock.patch.object(gate.ctypes, "CDLL", side_effect=OSError):
+            self.assertIsNone(gate._peak_footprint([p.pid]))  # 读不到就当重活
+
+    def test_running_job_that_turns_out_light_is_tracked(self):
+        hdir = gate.heavy_dir(self.home)
+        os.makedirs(hdir, exist_ok=True)
+        mb = 1024 * 1024
+
+        def feed(samples):
+            gate.update_cpu_stuck(hdir, [], 0.0)
+            return [
+                gate._is_entry_lite(gate.update_cpu_stuck(hdir, [("r.1.7", "7")], 1000.0 + t, proc_trees={"7": (cpu, procs, rss * mb)}), "r.1.7")
+                for t, cpu, procs, rss in samples
+            ]
+
+        # 单线程脚本：满 30 秒才算轻；内存一涨马上收回，之后也不再算
+        self.assertEqual(feed([(0, 5, [7], 90), (15, 20, [7], 90), (30, 35, [7], 90), (40, 45, [7], 420), (75, 80, [7], 90)]),
+                         [False, False, True, False, False])
+        # 用满几个核、内存大、不停起新进程：都照占名额
+        self.assertEqual(feed([(0, 0, [7], 90), (30, 90, [7], 90)]), [False, False])
+        self.assertEqual(feed([(0, 0, [7], 500), (30, 20, [7], 500)]), [False, False])
+        self.assertEqual(feed([(0, 0, [7], 90), (30, 1, [7, 8, 9, 10, 11], 90)]), [False, False])
+        # 轻了以后突然用满多核，不等窗口走完就收回
+        self.assertEqual(feed([(0, 0, [7], 90), (30, 10, [7], 90), (40, 70, [7], 90)]), [False, True, False])
+
+    def test_light_running_job_frees_its_slot_under_memory_warning(self):
+        from unittest import mock
+
+        write_json(self.fake, {"level": 2, "r": 0.9, "load": 0.1, "cpu_idle": 0.9, "out_mb": 0.0, "cap": 5, "cooldown": 0})
+        env = {**self._env({"AGY_GATE_LITE_SEC": "0.3", "AGY_GATE_STUCK_SEC": "1", "AGY_GATE_STUCK_CPU": "0.01"})}
+
+        def enter_third(rss_mb):
+            running = [self._spawn_owner(), self._spawn_owner()]
+            for i, p in enumerate(running):
+                gate._atomic_write_json(
+                    os.path.join(gate.heavy_dir(self.home), f"r.{i + 1}.{p.pid}"),
+                    {"who": f"a{i}", "cmd": "node long.js", "queued_at": 1.0, "started_at": 1.0, "est": 0},
+                )
+            owner, cpu, box = self._spawn_owner(), [0.0], []
+
+            def trees(roots):
+                cpu[0] += 0.05
+                return {str(p): (cpu[0], [int(p)], rss_mb * 1024 * 1024) for p in roots}
+
+            with mock.patch.object(gate, "_snapshot_proc_trees", side_effect=trees):
+                t = threading.Thread(target=lambda: box.append(gate.enter(owner.pid, "x", home=self.home, env=env)))
+                t.start()
+                t.join(timeout=120 if rss_mb < 400 else 4)  # 会放行的等到放行，不放行的看 4 秒
+                got = list(box)
+                helpers.kill_proc(owner)
+                t.join(timeout=120)
+            for p in running:
+                gate.leave(p.pid, home=self.home)
+                helpers.kill_proc(p)
+            return got
+
+        os.makedirs(gate.heavy_dir(self.home), exist_ok=True)
+        self.assertEqual(enter_third(500), [])  # 内存警告时两个名额都占着，第三个等
+        self.assertEqual(enter_third(90), [0])  # 在跑的两个其实很轻，放行
 
 
 HEAVY_SH = os.path.join(helpers.SCRIPTS_DIR, "heavy.sh")

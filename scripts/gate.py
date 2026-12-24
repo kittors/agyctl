@@ -16,6 +16,7 @@
 """
 import ctypes
 import datetime
+import errno
 import fcntl
 import json
 import math
@@ -64,6 +65,8 @@ DEFAULT_SOLO_STARVE_SEC = 60.0
 ALWAYS_HEAVY = frozenset({"go", "mygo", "cargo", "swift", "xcodebuild", "make", "docker"})
 LIGHT_MAX_MEM_BYTES = 400 * 1024 * 1024
 LIGHT_MAX_CPU_RATIO = 1.5
+LITE_WINDOW_SEC = 30.0  # 在跑的重活连续这么久都很轻，就不再占名额
+LITE_MAX_NEW_PROCS = 3  # 不停起新进程的（编译、整套测试）看不准用量，照占名额
 COST_MAX_RUNS = 10
 COST_MAX_ENTRIES = 500
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.S)
@@ -681,12 +684,13 @@ def parse_time_output(text):
         text,
     )
     mm = re.search(r"([0-9]+)\s+maximum resident set size", text)
+    mf = re.search(r"([0-9]+)\s+peak memory footprint", text)  # 含被压缩的内存，内存紧时比上面那个大得多
     if not mt or not mm:
         return None
     try:
         wall = float(mt.group(1))
         cpu = float(mt.group(2)) + float(mt.group(3))
-        mem = int(mm.group(1))
+        mem = max(int(mm.group(1)), int(mf.group(1)) if mf else 0)
     except ValueError:
         return None
     if mem < 0 or cpu < 0 or wall < 0:
@@ -1199,8 +1203,25 @@ def _cpu_seconds(text):
     return days * 86400.0 + sec
 
 
+def _peak_footprint(pids):
+    """这些进程各自用过的内存峰值之和，口径同「活动监视器」，含被压缩、换出的部分；读不到返回 None。
+    不能用 ps 的 rss：内存紧时它只剩零头（实测一个占 962 MB 的 typecheck，rss 只有 170 MB），重活会被看成轻活。"""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        info = (ctypes.c_uint64 * 64)()  # struct rusage_info_v4，下标 30 是 ri_lifetime_max_phys_footprint
+        total = 0
+        for pid in pids:
+            if lib.proc_pid_rusage(int(pid), 4, ctypes.byref(info)) == 0:
+                total += int(info[30])
+            elif ctypes.get_errno() != errno.ESRCH:  # 刚退出的不算
+                return None
+        return total
+    except (OSError, AttributeError):
+        return None
+
+
 def _snapshot_proc_trees(roots):
-    """单次 ps 采样所有给定根 pid 的整棵进程树，返回 {root_pid_str: (cpu_sec, sorted_pids)}；ps 失败返回 None。"""
+    """单次 ps 采样所有给定根 pid 的整棵进程树，返回 {root_pid_str: (cpu_sec, sorted_pids, 内存字节数或 None)}；ps 失败返回 None。"""
     root_ints = {int(p) for p in roots if str(p).isdigit()}
     if not root_ints:
         return {}
@@ -1240,13 +1261,31 @@ def _snapshot_proc_trees(roots):
             stack.extend(kids.get(cur, ()))
         if seen:
             pids_sorted = sorted(seen)
-            total_cpu = sum(rows[p] for p in pids_sorted)
-            result[str(root)] = (total_cpu, pids_sorted)
+            result[str(root)] = (sum(rows[p] for p in pids_sorted), pids_sorted, _peak_footprint(pids_sorted))
     return result
 
 
 def _cpu_state_path(hdir):
     return os.path.join(hdir, ".cpu")
+
+
+def _track_lite(prev, now_t, cpu, procs, mem, window):
+    """看这个在跑的重活是不是其实很轻，是就不占名额：整棵进程树内存一直不到 400 MB，最近一个窗口 CPU 不到 1.5 核。
+    变重了当场收回。不停起新进程的也不算：短命子进程退出后 CPU 时间就从 ps 里没了，量出来会偏低。"""
+    if not prev or not isinstance(prev.get("win"), dict) or mem is None:
+        return {"win": {"t": now_t, "cpu": 0.0, "new": 0}, "peak": int(mem or 0), "lite": False}
+    win = prev["win"]
+    peak = max(int(prev.get("peak") or 0), int(mem))
+    used = float(win.get("cpu") or 0.0) + max(0.0, cpu - float(prev.get("last_cpu") or 0.0))
+    new = int(win.get("new") or 0) + len(set(procs) - set(prev.get("procs") or []))
+    span = now_t - float(win.get("t") or now_t)
+    calm = (
+        peak < LIGHT_MAX_MEM_BYTES and new <= LITE_MAX_NEW_PROCS
+        and used < LIGHT_MAX_CPU_RATIO * max(span, window)
+    )
+    if span >= window:
+        return {"win": {"t": now_t, "cpu": 0.0, "new": 0}, "peak": peak, "lite": calm}
+    return {"win": {"t": win["t"], "cpu": round(used, 4), "new": new}, "peak": peak, "lite": bool(prev.get("lite")) and calm}
 
 
 def update_cpu_stuck(hdir, entries, now_t, env=None, proc_trees=None, min_interval=0.0):
@@ -1282,8 +1321,12 @@ def update_cpu_stuck(hdir, entries, now_t, env=None, proc_trees=None, min_interv
             if prev is not None:
                 next_all[key] = prev
             continue
-        cur_cpu, cur_procs = sample_tree
+        cur_cpu, cur_procs = sample_tree[:2]
         cur_cpu = round(float(cur_cpu), 4)
+        lite = _track_lite(
+            prev, float(now_t), cur_cpu, cur_procs, sample_tree[2] if len(sample_tree) > 2 else None,
+            _float_env("AGY_GATE_LITE_SEC", LITE_WINDOW_SEC, env=env),
+        )
         reset = True
         if prev is not None:
             try:
@@ -1317,6 +1360,7 @@ def update_cpu_stuck(hdir, entries, now_t, env=None, proc_trees=None, min_interv
                 "last_t": float(now_t),
                 "last_cpu": cur_cpu,
             }
+        next_all[key].update(lite)
     try:
         _atomic_write_json(cpu_path, next_all)
     except OSError:
@@ -1333,6 +1377,11 @@ def read_cpu_states(home=None):
 def _is_entry_stuck(cpu_states, key):
     st = cpu_states.get(key)
     return isinstance(st, dict) and bool(st.get("stuck"))
+
+
+def _is_entry_lite(cpu_states, key):
+    st = cpu_states.get(key)
+    return isinstance(st, dict) and bool(st.get("lite")) and not st.get("stuck")
 
 
 def _sleep_interruptible(seconds, owner_pid, stop_box):
@@ -1555,7 +1604,13 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
                             )
                             active_runs = [item for item in heavy_runs if not _is_entry_stuck(cpu_states, item["name"])]
                             old_active = bool(old_pid) and not _is_entry_stuck(cpu_states, f"legacy.{old_pid}")
-                            running = len(active_runs) + (1 if old_active else 0)
+                            total_running = len(active_runs) + (1 if old_active else 0)
+                            # 跑起来才知道很轻的（比如单线程跑很久的脚本）不占名额；独占的计时准确要紧，照占
+                            lite_n = sum(
+                                1 for item in active_runs
+                                if _is_entry_lite(cpu_states, item["name"]) and not bool(item["data"].get("solo"))
+                            )
+                            running = total_running - lite_n
                             # 独占任务在跑时，只拦到它开跑满 starve_sec 秒为止
                             active_solo_runs = [
                                 item for item in active_runs
@@ -1563,10 +1618,10 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
                             ]
                             solo_busy = bool(active_solo_runs)
 
-                            if effective_solo and running > 0 and waited >= starve_sec:
+                            if effective_solo and total_running > 0 and waited >= starve_sec:
                                 _demote_solo()
 
-                            if effective_solo and running > 0:
+                            if effective_solo and total_running > 0:
                                 old_holder = (old_who, old_started) if old_active else None
                                 blocker = _blocker_summary(active_runs, now_wall, old_holder=old_holder)
                                 why = f"exclusive job; {blocker}" if blocker else "exclusive job, waiting for running jobs"
@@ -1584,10 +1639,13 @@ def enter(owner_pid, cmd_desc="", solo=False, who="", home=None, env=None, light
                                     for item in active_runs
                                     if (now_wall - _ticket_started_at(item)) < MEM_RESERVE_SEC
                                 )
-                                allowed, why = decide(
-                                    T, s, rate, running, solo_busy, effective_solo,
-                                    reserved_bytes, waited, cap, solo_wait=starve_sec,
-                                )
+                                if lite_n and total_running >= cap:
+                                    allowed, why = False, f"at cap {cap}"  # 总数照样不超过上限
+                                else:
+                                    allowed, why = decide(
+                                        T, s, rate, running, solo_busy, effective_solo,
+                                        reserved_bytes, waited, cap, solo_wait=starve_sec,
+                                    )
                                 if allowed:
                                     data["why"] = ""
                                     data["started_at"] = now_wall
