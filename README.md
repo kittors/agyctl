@@ -403,6 +403,17 @@ They carry on by themselves with the same number once the session is back. Check
 </details>
 
 <details>
+<summary>Antigravity keeps asking me to sign in again</summary>
+
+<br/>
+
+`agy` and the Antigravity app share one login in the macOS keychain. When several `agy` processes refresh it at the same moment, they compete to write it, and the login can get lost. Since v0.2.1, tasks started by agyctl use the login file that `agy` already keeps for itself, so they no longer write to the keychain. There is nothing to set up.
+
+agyctl never signs in for you and never reads the login. It only turns on a switch built into `agy`, and `agy` does the rest. If the file is no longer valid, or the app is signed in to another account, the keychain is used as before. An `agy` you start yourself in a terminal still uses the keychain. To turn this off, set `AGY_OWN_LOGIN=0`.
+
+</details>
+
+<details>
 <summary>The same thing keeps being reworked</summary>
 
 <br/>

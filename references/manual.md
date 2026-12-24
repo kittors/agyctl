@@ -229,7 +229,9 @@
 
 上面 27 项全机默认值直接用 `agyctl set <key> <value>` 改、用 `agyctl unset <key>` 移除、用 `agyctl config` 查看（存在 `$AGY_HOME/settings`）。
 
-其余只在项目 `config.zsh` 或环境变量里设置：`AGY_TIMEOUT`（单次最长运行时间，默认 `0s` 不限）、`AGY_ADD_DIRS=(目录…)`（额外目录）、`AGY_ALLOW_PUSH=1`（放行推送）、`AGY_STATE`（换状态目录）、`AGY_HOME`（换全机登记目录）。
+其余只在项目 `config.zsh` 或环境变量里设置：`AGY_TIMEOUT`（单次最长运行时间，默认 `0s` 不限）、`AGY_ADD_DIRS=(目录…)`（额外目录）、`AGY_ALLOW_PUSH=1`（放行推送）、`AGY_STATE`（换状态目录）、`AGY_HOME`（换全机登记目录）、`AGY_OWN_LOGIN=0`（让 agy 照旧读写钥匙串）。
+
+agy 和 Antigravity 桌面端共用钥匙串里的同一条登录，多个 agy 同时刷新会抢着写，偶尔弄丢它，桌面端就要求重新登录。所以每次启动 agy 前由 `own_login.py` 判断：agy 自己存的登录文件还有效、和桌面端是同一个账号，就打开 agy 自带的开关 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`，只用那份文件；否则照旧用钥匙串。脚本不登录，也不读登录内容；结果记在 `$AGY_HOME/login.json`，10 分钟内不重复查。
 
 ## 已知局限
 

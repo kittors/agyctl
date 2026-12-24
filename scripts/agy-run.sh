@@ -370,6 +370,7 @@ run_agy_once() {
     KNOCKED=0
     agy_args+=(--mode auto --dangerously-skip-permissions --print-timeout "$TIMEOUT" --output-format stream-json)
     agy_args+=("${cur_extra[@]}" "${ADD[@]}")
+    use_own_login
     if [[ ${WORKER_CONTEXT:-0} =~ ^[0-9]+$ ]] && (( WORKER_CONTEXT > 0 )); then
       python3 -I "$SKILL/scripts/watch.py" --exec-guard \
         --json "$STATE/$run_batch.json" --runs "$RUNS" --code "$run_code" --log "$run_log" -- \

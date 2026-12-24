@@ -19,6 +19,18 @@ block_push() {
   export GIT_CONFIG_COUNT=$n PATH=$AGY_GUARD_DIR:$PATH
 }
 
+# 启动 agy 前调用：能用 agy 自己存的登录文件就打开它的开关，不和桌面端抢钥匙串（见 own_login.py）。
+# 用户自己设过这个开关就不动；是这里打开的，每次重新判断。
+use_own_login() {
+  [[ -n ${AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-} && -z ${AGY_OWN_LOGIN_SET:-} ]] && return 0
+  if [[ $(AGY_HOME=$AGY_HOME AGY_OWN_LOGIN=${AGY_OWN_LOGIN:-} python3 -I "$AGY_SCRIPTS/own_login.py" 2>/dev/null) == on ]]; then
+    export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_OWN_LOGIN_SET=1
+  else
+    unset AGY_CLI_FORCE_FILE_TOKEN_STORAGE AGY_OWN_LOGIN_SET
+  fi
+  return 0
+}
+
 # 从全机设置和默认值补齐未设（或为空）的环境变量；项目 config.zsh 在后面 source，优先级更高。
 load_settings() {
   local out line k v

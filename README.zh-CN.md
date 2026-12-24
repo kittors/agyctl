@@ -386,6 +386,17 @@ agyctl unset reviewer
 </details>
 
 <details>
+<summary>Antigravity 老是要我重新登录</summary>
+
+<br/>
+
+`agy` 和 Antigravity 桌面端共用 macOS 钥匙串里的同一条登录。好几个 `agy` 同时刷新时会抢着写，偶尔会把它弄丢。从 v0.2.1 起，agyctl 启动的任务改用 `agy` 自己另存的那份登录文件，不再写钥匙串。你什么都不用设置。
+
+agyctl 不会替你登录，也不读登录内容，只是打开 `agy` 自带的一个开关，剩下的都由 `agy` 自己做。那份文件失效了，或者桌面端换了账号，就和以前一样用钥匙串。你自己在终端里开的 `agy` 仍然用钥匙串。不想要的话，设 `AGY_OWN_LOGIN=0`。
+
+</details>
+
+<details>
 <summary>同一个地方老是返工</summary>
 
 <br/>

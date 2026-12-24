@@ -216,6 +216,7 @@ elif [[ $PLANNER == agy ]]; then
     print -r -- "start $(date '+%F %T') code=$CODE planner=agy model=$MODEL effort=$EFFORT" > "$LOG"
   fi
   export PATH="$SKILL/scripts/bin:$PATH"
+  use_own_login
   env -u AGY_CODE -u AGY_ROLE -u AGY_BATCH agy "${AGY_ARGS[@]}" < /dev/null 2>> "$LOG" \
     | python3 -I "$SKILL/scripts/stream.py" "$RAW_JSON" "$RUNS" "$CODE"
   rc=${pipestatus[1]}

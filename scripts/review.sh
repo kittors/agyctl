@@ -303,6 +303,7 @@ else
     [[ -n $EFFORT ]] && AGY_ARGS+=(--effort "$EFFORT")
     AGY_ARGS+=(--mode auto --dangerously-skip-permissions --print-timeout 0s --output-format stream-json)
     [[ -n $rev_conv ]] && AGY_ARGS+=(--conversation "$rev_conv")
+    use_own_login
     python3 -I "$SKILL/scripts/watch.py" --exec-guard \
       --json "$RAW_JSON" --runs "$RUNS" --code "$CODE" --log "$LOG" -- \
       env -u AGY_CODE -u AGY_ROLE -u AGY_BATCH agy "${AGY_ARGS[@]}"

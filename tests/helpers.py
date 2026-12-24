@@ -22,6 +22,9 @@ def clean_env(agy_home, path_prefix=(), extra=None):
             continue
         env[k] = v
     env["AGY_HOME"] = agy_home
+    # 不去动真实的登录：专门测登录的用例自己打开
+    env["AGY_OWN_LOGIN"] = "0"
+    env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)
     parts = [str(p) for p in path_prefix] + [SCRIPTS_BIN]
     base_path = env.get("PATH", "/usr/bin:/bin")
     env["PATH"] = os.pathsep.join(parts + [base_path])

@@ -9,4 +9,5 @@ atexit.register(shutil.rmtree, _home, ignore_errors=True)
 for _k in [k for k in os.environ if k.startswith("AGY_") and k != "AGY_WRITE_SHOTS"]:
     del os.environ[_k]
 os.environ["AGY_HOME"] = _home
+os.environ["AGY_OWN_LOGIN"] = "0"  # 测试不去动真实的登录
 os.environ["LC_ALL"] = "en_US.UTF-8"

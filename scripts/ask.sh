@@ -194,6 +194,7 @@ ${q_text}"
   [[ -n $RESUME_CONV ]] && agy_args+=(--conversation "$RESUME_CONV")
 
   export PATH="$SKILL/scripts/bin:$PATH"
+  use_own_login
   env -u AGY_CODE -u AGY_ROLE -u AGY_BATCH agy "${agy_args[@]}" < /dev/null 2>> "$log_file" \
     | python3 -I "$SKILL/scripts/stream.py" "$json_file" "$RUNS" "$CODE"
   local tool_rc=${pipestatus[1]}
