@@ -254,6 +254,7 @@ CUR_B=$B
 OUT_FILE=$(sed -n 's/^out=//p' "$RUNS/$ORIG_CODE.rec" | tail -1)
 [[ -n $OUT_FILE ]] || OUT_FILE="$RUNS/$ORIG_CODE.out"
 FIRST_CODE=$ORIG_CODE
+MY_CODES=("$CODE")  # 这次运行先后用过的编号，停掉其中任何一个都算停掉整条链
 MULTI_FILE="$STATE/.multi-$FIRST_CODE.jsonl"
 (( IS_MULTI )) && : > "$MULTI_FILE"
 
@@ -261,6 +262,7 @@ HELD=""
 QPID=""
 PREV=""
 finish() {
+  local code=$?  # 按真正的退出码记：变量 rc 可能还是上一步的 0，照它写会把被打断记成正常结束
   [[ -n $QPID ]] && kill -TERM "$QPID" 2>/dev/null
   [[ -n $HELD ]] && drop_lock "$HELD"
   [[ -n $PREV ]] && rm -f "$PREV"
@@ -268,12 +270,31 @@ finish() {
   if [[ -n ${CUR_CODE:-} && -f $RUNS/$CUR_CODE.rec ]]; then
     grep -q '^end=' "$RUNS/$CUR_CODE.rec" 2>/dev/null || {
       print -r -- "end=$(date +%s)" >> "$RUNS/$CUR_CODE.rec"
-      print -r -- "rc=${rc:-130}" >> "$RUNS/$CUR_CODE.rec"
+      print -r -- "rc=$code" >> "$RUNS/$CUR_CODE.rec"
     }
   fi
 }
 trap finish EXIT
-trap '[[ -n $QPID ]] && { kill -TERM "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; }; exit 130' INT TERM
+
+# 收到停止信号时先分清是谁要停。agyctl stop 会先写 stopped= 再发信号，照停；没写的是被连带停掉的
+# （Claude Code 重启、更新时会把后台进程一起停掉），不退出，由下面各处在原地重来，编号、会话和排着的批次都不变。
+# 10 秒内的算同一次；过后两分钟内又收到，说明确实有人要它停，照停。
+KNOCKED=0
+integer HIT_AT=0
+RESUME_WAIT=${AGY_RESUME_WAIT:-5}
+on_stop() {
+  integer now=$(date +%s)
+  [[ -n $QPID ]] && { kill -TERM "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; }
+  grep -qs '^stopped=' "$RUNS/"${^MY_CODES}.rec && exit 130
+  KNOCKED=1
+  (( now - HIT_AT <= 10 )) && return 0
+  (( now - HIT_AT < 120 )) && exit 130
+  HIT_AT=$now
+  print -r -- "interrupted=$now" >> "$RUNS/$CUR_CODE.rec"
+  print -r -- "$CUR_CODE 被外面停了一下（多半是 Claude Code 重启或更新），马上在原会话接着跑"
+  keep_awake "$$"
+}
+trap on_stop INT TERM HUP
 
 write_prev_snapshot() {
   local prev_file=$1 conv_id=$2
@@ -306,11 +327,15 @@ if [[ -n $RESUME && -f $STATE/.conv-$RESUME ]]; then
 fi
 
 # 限流退避期先等（在拿目录锁之前，避免占着目录挡住别人）
-AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-wait $$ "$RUNS/$CODE.rec" &
-QPID=$!
-wait "$QPID"
-qrc=$?
-QPID=""
+while true; do
+  KNOCKED=0
+  AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-wait $$ "$RUNS/$CODE.rec" &
+  QPID=$!
+  wait "$QPID"
+  qrc=$?
+  QPID=""
+  (( KNOCKED )) || break
+done
 (( qrc >= 128 )) && exit $qrc
 
 # 同一个目录同一时间只跑一个 agy；别的目录、别的会话不用等
@@ -342,6 +367,7 @@ run_agy_once() {
     local agy_args=(-p "$cur_prompt")
     [[ -n $MODEL ]] && agy_args+=(--model "$MODEL")
     [[ -n $EFFORT ]] && agy_args+=(--effort "$EFFORT")
+    KNOCKED=0
     agy_args+=(--mode auto --dangerously-skip-permissions --print-timeout "$TIMEOUT" --output-format stream-json)
     agy_args+=("${cur_extra[@]}" "${ADD[@]}")
     if [[ ${WORKER_CONTEXT:-0} =~ ^[0-9]+$ ]] && (( WORKER_CONTEXT > 0 )); then
@@ -372,8 +398,12 @@ run_agy_once() {
       fi
       break
     fi
-    local is_net=0 nline=""
-    if (( rc == 124 )); then
+    local is_net=0 nline="" why=""
+    if (( KNOCKED )); then
+      why="刚才被打断"
+      print -r -- "--- interrupted, resume ---" >> "$run_log"
+      sleep "$RESUME_WAIT"  # 等外面停完，免得刚接上又被停
+    elif (( rc == 124 )); then
       is_net=1
       local stall_lbl
       stall_lbl=$(python3 -I "$SKILL/scripts/watch.py" --stall-label 2>/dev/null || print -r -- "6 分钟")
@@ -392,8 +422,13 @@ run_agy_once() {
       net_retries=$((net_retries + 1))
       print -r -- "net_retries=$net_retries" >> "$RUNS/$run_code.rec"
       print -r -- "net retry $net_retries ($nline)" >> "$run_log"
-      AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" net-wait $$ "$RUNS/$run_code.rec" >> "$run_log" 2>&1
-      local nw_rc=$?
+      local nw_rc=0
+      while true; do
+        KNOCKED=0
+        AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" net-wait $$ "$RUNS/$run_code.rec" >> "$run_log" 2>&1
+        nw_rc=$?
+        (( KNOCKED )) || break
+      done
       if (( nw_rc >= 128 )); then
         rc=$nw_rc
         break
@@ -405,6 +440,9 @@ run_agy_once() {
         break
       fi
       print -r -- "--- net retry $net_retries ---" >> "$run_log"
+      why="刚才断网中断"
+    fi
+    if [[ -n $why ]]; then
       local rconv
       rconv=$(python3 -I - "$STATE/$run_batch.json" "$RUNS/$run_code.rec" "$run_resume" <<'PY'
 import json, os, sys
@@ -426,10 +464,10 @@ PY
 )
       if [[ -n $rconv && $rconv != "?" ]]; then
         cur_extra=(--conversation "$rconv")
-        cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"
-        [[ -n $first_json ]] && cur_prompt="刚才断网中断，接着自查。"$'\n\n'"$ck"  # 断在说明送到之前，会话里就没有它
+        cur_prompt="$why，先看 git status 和待办，接着做。"
+        [[ -n $first_json ]] && cur_prompt="$why，接着自查。"$'\n\n'"$ck"  # 断在说明送到之前，会话里就没有它
       else
-        cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"$'\n\n'"$run_prompt"
+        cur_prompt="$why，先看 git status 和待办，接着做。"$'\n\n'"$run_prompt"
       fi
       continue
     fi
@@ -587,6 +625,7 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
 
     ORIG_CODE=$NEXT_B_CODE
     CUR_CODE=$NEXT_B_CODE
+    MY_CODES+=("$CUR_CODE")
     CUR_B=$ORIG_B
     FIRST_USE_RESUME=$CUR_CONV
     FIRST_USE_ANSWER=""
@@ -686,11 +725,17 @@ PY
     [[ -n $BASE_REV ]] && rev_args+=(--base "$BASE_REV")
     [[ -n $LAST_REVIEW_REV ]] && rev_args+=(--prev-review-rev "$LAST_REVIEW_REV")
     [[ -n $LAST_REVIEW_FILE && -f $LAST_REVIEW_FILE ]] && rev_args+=(--prev-review "$LAST_REVIEW_FILE")
-    if (( IS_MULTI )); then
-      AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" >/dev/null 2>&1 || true
-    else
-      AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" || true
-    fi
+    while true; do
+      KNOCKED=0
+      if (( IS_MULTI )); then
+        AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" >/dev/null 2>&1 || true
+      else
+        AGY_STATE="$STATE" zsh "$SKILL/scripts/review.sh" "${rev_args[@]}" || true
+      fi
+      # 审到一半被打断、没出结论的重审一次
+      (( KNOCKED )) && ! grep -q '^review_verdict=' "$RUNS/$CUR_CODE.rec" || break
+      sleep "$RESUME_WAIT"
+    done
     print -r -- "review_state=done" >> "$RUNS/$CUR_CODE.rec"
 
     if grep -q '^stopped=' "$RUNS/$CUR_CODE.rec" 2>/dev/null; then
@@ -742,8 +787,13 @@ PY
       FIX_TITLE="换个做法，$FIX_TITLE"
       PLAN_NAME=$(python3 -I "$SKILL/scripts/rework.py" plan-brief "$STATE" "$ORIG_B" "$LAST_REVIEW_FILE")
       print -r -- "review_state=running" >> "$RUNS/$CUR_CODE.rec"
-      AGY_STATE="$STATE" zsh "$SKILL/scripts/plan.sh" "$PLAN_NAME" --inline --parent-code "$CUR_CODE" >/dev/null 2>&1 \
-        && [[ -s $STATE/$PLAN_NAME.plan.md ]] && PLAN_FILE=("$STATE/$PLAN_NAME.plan.md")
+      while true; do
+        KNOCKED=0
+        AGY_STATE="$STATE" zsh "$SKILL/scripts/plan.sh" "$PLAN_NAME" --inline --parent-code "$CUR_CODE" >/dev/null 2>&1 \
+          && [[ -s $STATE/$PLAN_NAME.plan.md ]] && PLAN_FILE=("$STATE/$PLAN_NAME.plan.md")
+        (( KNOCKED && ! ${#PLAN_FILE} )) || break
+        sleep "$RESUME_WAIT"
+      done
       print -r -- "review_state=done" >> "$RUNS/$CUR_CODE.rec"
       if grep -q '^stopped=' "$RUNS/$CUR_CODE.rec" 2>/dev/null; then
         FINAL_EXIT=130
@@ -774,6 +824,7 @@ PY
     print -r -- "next=$NEXT_CODE" >> "$RUNS/$CUR_CODE.rec"
 
     CUR_CODE=$NEXT_CODE
+    MY_CODES+=("$CUR_CODE")
     CUR_B=$NEXT_B
     CHAIN_CODES+=("$CUR_CODE")
 

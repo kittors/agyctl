@@ -84,6 +84,8 @@ if role_kind == "review":
     if os.environ.get("FAKE_REVIEW_MUTATE_REPO"):
         with open(os.path.join(os.getcwd(), "dirty_by_review.txt"), "w", encoding="utf-8") as df:
             df.write("bad\\n")
+    if n <= int(os.environ.get("FAKE_REVIEW_HANG", "0")):
+        time.sleep(60)
     mode = os.environ.get("FAKE_REVIEW_MODE", "pass")
     if mode.startswith("ask_on:"):
         target_b = mode.split(":", 1)[1]
@@ -173,6 +175,10 @@ if wmode == "net_always":
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     sys.stderr.write('AGY_ERROR: {{"status":"UNAVAILABLE","retryable":true,"short_error":"no such host"}}\\n')
     sys.exit(1)
+if n <= int(os.environ.get("FAKE_WORK_HANG", "0")):
+    print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
+    time.sleep(60)
+    sys.exit(0)
 if wmode == "stall_once" and n == 1:
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     time.sleep(30)
@@ -1057,6 +1063,86 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(rec.get("boss_app"), "Claude Code")
         self.assertEqual(rec.get("boss_ver"), "2.1.354")
         self.assertEqual(rec.get("boss_effort"), "max")
+
+    def _start_detached(self, batch, extra):
+        """派一批，等它登记好就关掉等待的外壳，像 Claude Code 退出时那样；返回登记文件。"""
+        self._write_brief(batch)
+        proc = subprocess.Popen(
+            ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch], cwd=self.repo,
+            env=self._env({"AGY_RESUME_WAIT": "0.2", **extra}), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        rec = os.path.join(self.home, "runs", "a1.rec")
+        self._until(lambda: session.load(rec).get("pid"))
+        proc.kill()
+        proc.wait(timeout=30)
+        return rec
+
+    def _until(self, ok, sec=60):
+        deadline = time.time() + sec
+        while not ok():
+            self.assertLess(time.time(), deadline, "等太久了")
+            time.sleep(0.05)
+
+    def _calls(self, kind):
+        try:
+            with open(self.agy_rec, encoding="utf-8") as f:
+                return [c for c in map(json.loads, f) if c["role_kind"] == kind]
+        except OSError:
+            return []
+
+    def _kill_from_outside(self, rec):
+        r = session.load(rec)
+        for pid in (r.get("agy_pid"), r["pid"]):
+            try:
+                os.killpg(int(pid), signal.SIGTERM)
+            except (OSError, TypeError, ValueError):
+                pass
+
+    def test_batch_stopped_from_outside_carries_on_in_same_session(self):
+        rec = self._start_detached("b-restart", {"FAKE_WORK_HANG": "1", "FAKE_REVIEW_HANG": "1", "FAKE_WORK_COMMIT": "1"})
+        self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
+        self._kill_from_outside(rec)
+        # 干活被打断：同一个编号、同一个会话接着做
+        self._until(lambda: len(self._calls("work")) == 2)
+        again = self._calls("work")[1]
+        self.assertIn("--conversation", again["argv"])
+        self.assertTrue(again["prompt"].startswith("刚才被打断，先看 git status"), again["prompt"][:80])
+        # 审核审到一半又被停（隔得近，算同一次）：重审，不当成问老板
+        self._until(lambda: self._calls("review"))
+        self._kill_from_outside(rec)
+        self._until(lambda: session.load(rec).get("final_verdict"))
+        r = session.load(rec)
+        self.assertEqual((r["final_verdict"], r["rc"], len(self._calls("review"))), ("pass", "0", 2))
+        self.assertTrue(r["interrupted"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a2.rec")))
+
+    def test_agyctl_stop_is_final_and_recorded_as_interrupted(self):
+        import stop as stop_mod
+        rec = self._start_detached("b-stop", {"FAKE_WORK_HANG": "1"})
+        self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
+        self.assertTrue(stop_mod.stop_run("a1", home=self.home)["ok"])
+        r = session.load(rec)
+        self.assertEqual(r["rc"], "130")
+        self.assertNotIn("interrupted", r)
+        self.assertEqual(len(self._calls("work")), 1)
+
+    def test_second_outside_stop_within_two_minutes_is_obeyed(self):
+        clock = os.path.join(self.home, "clock")
+        helpers.write_exec(os.path.join(self.bin_dir, "date"), f"""#!/bin/sh
+[ "$*" = +%s ] && [ -s "{clock}" ] && exec expr "$(/bin/date +%s)" + "$(cat "{clock}")"
+exec /bin/date "$@"
+""")
+        rec = self._start_detached("b-insist", {"FAKE_WORK_HANG": "2"})
+        self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
+        self._kill_from_outside(rec)
+        self._until(lambda: len(self._calls("work")) == 2)
+        with open(clock, "w", encoding="utf-8") as f:
+            f.write("30")
+        self._kill_from_outside(rec)
+        # 第二次照停，登记成被打断，不是正常结束
+        self._until(lambda: "end" in session.load(rec))
+        self.assertEqual(session.load(rec)["rc"], "130")
+        self.assertEqual(len(self._calls("work")), 2)
 
     def test_stop_during_review_and_detail_has_stop(self):
         import stop as stop_mod

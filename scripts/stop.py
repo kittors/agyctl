@@ -138,8 +138,10 @@ def stop_run(code, home=None, timeout=15.0, lang="en"):
     targets = [r] + list(info.get("extra_targets") or [])
     seen_pids = set()
     now = int(time.time())
+    # 先全部记上 stopped 再发信号：agy-run.sh 靠它分清是用户要停，还是被 Claude Code 重启带停的
     for k in targets:
         add(k["code"], f"stopped={now}", home=home)
+    for k in targets:
         pid = str(k.get("pid") or "").strip()
         if pid and pid not in seen_pids:
             seen_pids.add(pid)

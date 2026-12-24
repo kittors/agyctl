@@ -44,7 +44,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 - **Parallel forks.** A worker can split a large task between several forks, each in its own git worktree, and merge the results.
 - **One queue for heavy jobs.** Builds and tests from every task go through a machine-wide queue that checks memory and CPU headroom first.
 - **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens, and a batch that passes 3M is told to wrap up. Token use is logged for every run.
-- **Detached runs.** Closing the session doesn't stop a task. Runs resume after a network drop, and new ones wait until a rate limit resets.
+- **Detached runs.** Closing the session doesn't stop a task, and a task that goes down with a Claude Code restart or update picks up where it left off. Runs resume after a network drop, and new ones wait until a rate limit resets.
 - **Read-only questions.** `/agy ask` sends a question about code or logs to a cheaper model and returns a short answer.
 
 ## Screenshots
