@@ -1,4 +1,6 @@
 """agyctl 命令行与原脚本兼容性全路径测试。"""
+import importlib.machinery
+import importlib.util
 import json
 import os
 import pty
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from tests import helpers
 
@@ -60,6 +63,14 @@ def read_pty_until(fd, needle, timeout=120.0):
     else:
         raise AssertionError(f"没等到「{needle}」：{buf!r}")
     return buf.decode("utf-8", "replace")
+
+
+def load_agyctl():
+    """agyctl 没有 .py 后缀，按源码文件加载成模块。"""
+    loader = importlib.machinery.SourceFileLoader("agyctl_mod", AGYCTL)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("agyctl_mod", loader))
+    loader.exec_module(mod)
+    return mod
 
 
 class AgyctlFullTest(unittest.TestCase):
@@ -442,6 +453,12 @@ class AgyctlFullTest(unittest.TestCase):
             self.assertTrue(e.stderr.strip(), args)
             self.assertFalse(has_chinese(e.stderr), e.stderr)
 
+    def test_ctrl_c_exits_quietly_whenever_it_lands(self):
+        mod = load_agyctl()
+        for fn, args, rc in (("_cmd_log", ["log", "a1"], 0), ("_cmd_status", ["status"], 130), ("_cmd_stop", ["stop", "a1"], 130)):
+            with self.subTest(fn=fn), mock.patch.object(mod, fn, side_effect=KeyboardInterrupt):
+                self.assertEqual(mod.main(args), rc)
+
     def test_log_static_follow_and_sigint(self):
         # 静态查看
         r = self._run(["log", "a1"])
@@ -662,7 +679,6 @@ class AgyctlFullTest(unittest.TestCase):
         import activity  # noqa: E402
         import gate  # noqa: E402
         import status  # noqa: E402
-        from unittest import mock
 
         clean_home = helpers.make_temp_dir("agy-footer-home-")
         self.addCleanup(helpers.rmtree_safe, clean_home)
@@ -995,11 +1011,8 @@ class AgyctlFullTest(unittest.TestCase):
 
     def test_set_no_args_opens_settings_tui_and_help(self):
         import fcntl
-        import importlib.machinery
-        import importlib.util
         import struct
         import termios
-        from unittest import mock
 
         for lang in ("zh", "en"):
             r = self._run(["set"], input_text="", extra_env={"AGY_LANG": lang})
@@ -1010,10 +1023,7 @@ class AgyctlFullTest(unittest.TestCase):
             self.assertIn("agyctl set [<key> <val>]", rh.stdout)
             self.assertIn("设置页" if lang == "zh" else "settings UI", rh.stdout)
 
-        loader = importlib.machinery.SourceFileLoader("agyctl_mod", AGYCTL)
-        spec = importlib.util.spec_from_loader("agyctl_mod", loader)
-        mod = importlib.util.module_from_spec(spec)
-        loader.exec_module(mod)
+        mod = load_agyctl()
         calls = []
 
         def fake_run_with_tab(initial_tab="runs"):

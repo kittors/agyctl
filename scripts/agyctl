@@ -427,42 +427,39 @@ def _cmd_log(args):
         poll = 1.0
     pos = snap["log_pos"]
     seen_steps = {str(s.get("i")): ("e" in s) for s in all_steps}
-    try:
-        while True:
-            time.sleep(poll)
-            cur_now = time.time()
-            for s in activity.steps(code):
-                idx = str(s.get("i"))
-                finished = "e" in s
-                if idx not in seen_steps or (finished and not seen_steps[idx]):
-                    info = i18n.parse_step_row(s, now=cur_now, lang=lang)
-                    print(_format_cli_step_line(info, widths, cols, pal), flush=True)
-                    seen_steps[idx] = finished
-            cur = session.load(activity.rec_path(code))
-            done = ("end" in cur) or not session.alive(cur.get("pid", ""))
-            if log_path:
-                try:
-                    with open(log_path, "rb") as f:
-                        f.seek(pos)
-                        data = f.read()
-                    if not done:
-                        data = data[: data.rfind(b"\n") + 1]
-                    if data:
-                        new_extra = watch.filter_extra_log_lines(data.decode("utf-8", "replace").splitlines())
-                        pos += len(data)
-                        if new_extra:
-                            if not extra_printed:
-                                print()
-                                print(_paint(i18n.t("cli.log.extra", lang), "bold_dim", pal), flush=True)
-                                extra_printed = True
-                            for ln in new_extra:
-                                print(_paint(ln, "dim", pal), flush=True)
-                except OSError:
-                    pass
-            if done:
-                return 0
-    except KeyboardInterrupt:
-        return 0
+    while True:
+        time.sleep(poll)
+        cur_now = time.time()
+        for s in activity.steps(code):
+            idx = str(s.get("i"))
+            finished = "e" in s
+            if idx not in seen_steps or (finished and not seen_steps[idx]):
+                info = i18n.parse_step_row(s, now=cur_now, lang=lang)
+                print(_format_cli_step_line(info, widths, cols, pal), flush=True)
+                seen_steps[idx] = finished
+        cur = session.load(activity.rec_path(code))
+        done = ("end" in cur) or not session.alive(cur.get("pid", ""))
+        if log_path:
+            try:
+                with open(log_path, "rb") as f:
+                    f.seek(pos)
+                    data = f.read()
+                if not done:
+                    data = data[: data.rfind(b"\n") + 1]
+                if data:
+                    new_extra = watch.filter_extra_log_lines(data.decode("utf-8", "replace").splitlines())
+                    pos += len(data)
+                    if new_extra:
+                        if not extra_printed:
+                            print()
+                            print(_paint(i18n.t("cli.log.extra", lang), "bold_dim", pal), flush=True)
+                            extra_printed = True
+                        for ln in new_extra:
+                            print(_paint(ln, "dim", pal), flush=True)
+            except OSError:
+                pass
+        if done:
+            return 0
 
 
 def _fit_config_desc(base_desc, src_note, width):
@@ -624,7 +621,11 @@ def main(argv=None):
     if fn is None:
         lang = i18n.resolve_lang()
         return _err(i18n.t("cli.err.unknown_cmd", lang, cmd=sub) + "\n\n" + _usage_text(lang, max_w=cols), 2)
-    return fn(rest)
+    try:
+        return fn(rest)
+    except KeyboardInterrupt:
+        # 哪一步按 Ctrl-C 都安静退出，不甩一堆报错；跟着看日志时，按它就是正常结束
+        return 0 if sub == "log" else 130
 
 
 if __name__ == "__main__":
