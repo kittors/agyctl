@@ -378,7 +378,7 @@ class FlowTest(unittest.TestCase):
         helpers.rmtree_safe(self.bin_dir)
 
     def _env(self, extra=None):
-        merged = {"AGY_POLL": "0.1"}
+        merged = {"AGY_POLL": "0.1", "AGY_SELF_CHECK": "off"}  # 自查会多调一次 agy，只在专门的用例里打开
         if extra:
             merged.update(extra)
         return helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
@@ -451,6 +451,35 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(len(work_calls), 2)
         self.assertIn("--conversation", work_calls[1]["argv"])
         self.assertEqual(work_calls[1]["argv"][work_calls[1]["argv"].index("--conversation") + 1], "conv-work-001")
+
+    def test_self_check_runs_once_before_review(self):
+        self._write_brief("b-sc", "## 本批任务：测试功能\n\n`pkg/foo_test.go` 要过。\n")
+        r = self._run_batches("b-sc", FAKE_WORK_COMMIT="1", FAKE_REVIEW_MODE="rework_once", AGY_SELF_CHECK="on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = _read_jsonl(self.agy_rec)
+        # 首批 → 自查 → 审核 → 返工 → 复审：返工批已经有具体意见，不再自查
+        self.assertEqual([c["role_kind"] for c in calls], ["work", "work", "review", "work", "review"])
+        first, check, _, fix = calls[:4]
+        self.assertNotIn("交活前自查", first["prompt"])
+        self.assertTrue(check["prompt"].startswith("交活前自查"), check["prompt"][:200])
+        self.assertIn("foo_test.go", check["prompt"])
+        self.assertIn(os.path.join(self.state, "b-sc.md"), check["prompt"])
+        self.assertEqual(check["argv"][check["argv"].index("--conversation") + 1], "conv-work-001")
+        self.assertNotIn("交活前自查", fix["prompt"])
+        rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
+        self.assertEqual((rec["selfcheck"], rec["selfcheck_tokens"], rec["tokens"]), ("1", "1000", "2000"))
+        self.assertEqual(rec["next"], "a3")  # 自查算在原来这一批里，不另占编号
+        self.assertEqual([f for f in os.listdir(self.state) if f.startswith(".first-")], [])
+
+    def test_self_check_failure_does_not_lose_finished_work(self):
+        self._write_brief("b-scf", "## 本批任务：测试功能\n\n`pkg/foo_test.go` 要过。\n")
+        r = self._run_batches("b-scf", FAKE_WORK_COMMIT="1", FAKE_WORK_MODE="check_fails", AGY_SELF_CHECK="on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("结果：通过（返工 0 轮）", r.stdout)
+        rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
+        self.assertEqual((rec["rc"], rec["selfcheck"], rec["tokens"]), ("0", "failed", "1000"))
+        with open(os.path.join(self.state, "b-scf.out.md"), encoding="utf-8") as f:
+            self.assertIn("Ran 3 tests", f.read())
 
     def _run_batches(self, *args, **env):
         return subprocess.run(

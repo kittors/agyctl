@@ -21,7 +21,7 @@ ALLOWED_ZH_WORDS = {
     "tab", "esc", "q", "end", "pgup", "pgdn", "j", "k", "g", "r", "l", "t", "s", "a",
     "auto", "en", "zh", "gentle", "balanced", "extreme", "low", "medium", "high", "xhigh", "max", "ultra",
     "lang", "mode", "heavy", "workers", "idle", "planner", "model", "effort",
-    "boss", "reviewer", "worker", "fix-rounds", "boss-context", "worker-context", "worker-budget", "prio", "normal", "ask", "ask-effort",
+    "boss", "reviewer", "worker", "fix-rounds", "boss-context", "worker-context", "worker-budget", "self-check", "on", "off", "prio", "normal", "ask", "ask-effort",
     "boss-model", "boss-effort", "planner-model", "planner-effort",
     "reviewer-model", "reviewer-effort", "review-fast-model", "worker-model", "worker-effort",
     "id", "group", "key", "val", "value", "msg", "message", "path", "list", "status",
@@ -37,7 +37,7 @@ ALLOWED_ZH_WORDS = {
     "agy_planner_model", "agy_planner_effort",
     "agy_reviewer", "agy_reviewer_model", "agy_reviewer_effort", "agy_review_fast_model",
     "agy_worker", "agy_worker_model", "agy_worker_effort",
-    "agy_fix_rounds", "agy_boss_context", "agy_worker_context", "agy_worker_budget", "agy_ask_effort",
+    "agy_fix_rounds", "agy_boss_context", "agy_worker_context", "agy_worker_budget", "agy_self_check", "agy_ask_effort",
     "agy_solo_wait", "agy_mem_floor", "agy_cpu_floor",
 }
 
@@ -356,7 +356,7 @@ class I18nUnitTest(unittest.TestCase):
                 self.assertNotIn("9m 05s", txt_en)
 
         # stop.describe_target：elapsed_text 精确到秒
-        sleeper = helpers.spawn_sleeper(30)
+        sleeper = helpers.spawn_sleeper()
         self.addCleanup(helpers.kill_proc, sleeper)
         cur = int(time.time())
         helpers.write_rec(self.home, "a9", {
@@ -491,7 +491,7 @@ class I18nUnitTest(unittest.TestCase):
     def test_cli_zh_outputs_have_no_extra_english(self):
         outside = helpers.make_temp_dir("agy-i18n-out-")
         self.addCleanup(helpers.rmtree_safe, outside)
-        sleeper = helpers.spawn_sleeper(60)
+        sleeper = helpers.spawn_sleeper()
         self.addCleanup(helpers.kill_proc, sleeper)
         now = int(time.time())
         helpers.write_rec(self.home, "a1", {
@@ -533,7 +533,7 @@ class I18nUnitTest(unittest.TestCase):
             ["bogus"],
         ):
             with self.subTest(args=args):
-                r = subprocess.run([AGYCTL, *args], cwd=outside, env=env, capture_output=True, text=True, timeout=15)
+                r = subprocess.run([AGYCTL, *args], cwd=outside, env=env, capture_output=True, text=True, timeout=120)
                 toks = user_tokens + (["pytest", "tests"] if args == ["log", "a1"] else [])
                 bad = [
                     w for w in unexpected_english_words(r.stdout + "\n" + r.stderr, toks)

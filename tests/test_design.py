@@ -276,8 +276,8 @@ class DesignAlignmentTest(unittest.TestCase):
         self.assertIn("单批用量上限", full_txt)
         self.assertIn("到 300 万 token 收尾", full_txt)
         self.assertIn("查询推理强度", full_txt)
-        # 过滤掉新增 4 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
-        new_aliases = {"review-fast-model", "worker-context", "worker-budget", "ask-effort"}
+        # 过滤掉新增 5 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
+        new_aliases = {"review-fast-model", "worker-context", "worker-budget", "ask-effort", "self-check"}
         sd_22 = dict(sd)
         sd_22["items"] = [it for it in sd["items"] if it.get("alias") not in new_aliases]
         st_set = tui.new_state(

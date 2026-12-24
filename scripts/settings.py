@@ -35,6 +35,7 @@ ROLES = ("boss", "planner", "reviewer", "worker")
 
 LANG_VALUES = ("auto", "en", "zh")
 MODE_VALUES = ("gentle", "balanced", "extreme")
+SWITCH_VALUES = ("on", "off")
 CLAUDE_EFFORT_VALUES = ("low", "medium", "high", "xhigh", "max")
 AGY_EFFORT_SUFFIXES = ("xhigh", "high", "medium", "low", "max", "none")
 
@@ -250,6 +251,13 @@ SPECS = (
         "default": "3000000",
         "check": "worker_budget",
         "desc": "tokens a batch may use before it is told to wrap up (0 = unlimited)",
+    },
+    {
+        "alias": "self-check",
+        "key": "AGY_SELF_CHECK",
+        "default": "on",
+        "check": "switch",
+        "desc": "worker checks its own work before review (on|off)",
     },
     {
         "alias": "idle",
@@ -751,6 +759,8 @@ def validate(name, value, env=None, probes=None, home=None, role_tool=None):
         if low == "auto":
             return {"ok": True, "spec": spec, "value": "auto", "error": "", "options": ["auto", *CLAUDE_EFFORT_VALUES], "warning": ""}
         return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(CLAUDE_EFFORT_VALUES), "warning": ""} if low in CLAUDE_EFFORT_VALUES else _err_enum(spec, val, CLAUDE_EFFORT_VALUES)
+    if check == "switch":
+        return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(SWITCH_VALUES), "warning": ""} if low in SWITCH_VALUES else _err_enum(spec, val, SWITCH_VALUES)
     if check == "mode":
         return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(MODE_VALUES), "warning": ""} if low in MODE_VALUES else _err_enum(spec, val, MODE_VALUES)
     if check == "cap":

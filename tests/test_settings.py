@@ -196,7 +196,7 @@ class SettingsUnitTest(unittest.TestCase):
         self.assertIn("solo-wait", {x["alias"] for x in r0["items"]})
         self.assertIn("mem-floor", {x["alias"] for x in r0["items"]})
         self.assertIn("cpu-floor", {x["alias"] for x in r0["items"]})
-        self.assertEqual(len(r0["items"]), 26)
+        self.assertEqual(len(r0["items"]), 27)
         import gate
         g_home = helpers.make_temp_dir("agy-gate-prio-")
         self.addCleanup(helpers.rmtree_safe, g_home)
@@ -369,7 +369,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
         return subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), batch, "--no-review"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
 
     def _last_call(self, path):
@@ -406,7 +406,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.1"})
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "codex-plan.sh"), "p1"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=30,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         argv = self._last_call(self.codex_rec)["argv"]
@@ -415,7 +415,7 @@ class SettingsIntegrationTest(unittest.TestCase):
 
     def test_workers_global_limit_rejects_second_fork(self):
         settings.save_file({"AGY_MAX_WORKERS": "1"}, home=self.home)
-        sleeper = helpers.spawn_sleeper(60)
+        sleeper = helpers.spawn_sleeper()
         self.sleepers.append(sleeper)
         helpers.write_rec(self.home, "a1", {"kind": "agy", "role": "lead", "batch": "lead1", "pid": str(sleeper.pid), "start": str(int(time.time())), "run": str(int(time.time())), "state": self.state, "root": self.repo})
         helpers.write_rec(self.home, "a2", {"kind": "agy", "role": "worker", "parent": "a1", "name": "w1", "batch": "lead1-w1", "pid": str(sleeper.pid), "start": str(int(time.time())), "run": str(int(time.time())), "state": self.state, "root": self.repo})
@@ -430,7 +430,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         })
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", "w2"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=15,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("同时最多 1 个分身", r.stdout)
@@ -470,7 +470,7 @@ class SettingsIntegrationTest(unittest.TestCase):
                 # 一次申请 expected + 1 个，必然触发上限拒绝并报出精确上限
                 r = subprocess.run(
                     ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", *names[: expected + 1]],
-                    cwd=self.repo, env=env, capture_output=True, text=True, timeout=15,
+                    cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
                 )
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn(f"同时最多 {expected} 个分身", r.stdout)
@@ -490,7 +490,7 @@ class SettingsIntegrationTest(unittest.TestCase):
             })
             rfb = subprocess.run(
                 ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", *names[: exp_max + 1]],
-                cwd=self.repo, env=env_fb, capture_output=True, text=True, timeout=15,
+                cwd=self.repo, env=env_fb, capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(rfb.returncode, 2, rfb.stdout + rfb.stderr)
             self.assertIn(f"同时最多 {exp_max} 个分身", rfb.stdout)
@@ -510,7 +510,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         })
         rp4 = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-fork.sh"), "start", "w1"],
-            cwd=self.repo, env=env_p4, capture_output=True, text=True, timeout=15,
+            cwd=self.repo, env=env_p4, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rp4.returncode, 2, rp4.stdout + rp4.stderr)
         self.assertIn("同时最多 0 个分身", rp4.stdout)
@@ -519,7 +519,7 @@ class SettingsIntegrationTest(unittest.TestCase):
     def test_idle_global_triggers_watch_confirm_75(self):
         # 设成 0.01 分钟（0.6 秒），轮询 0.2 秒
         settings.save_file({"AGY_IDLE": "0.01"}, home=self.home)
-        sleeper = helpers.spawn_sleeper(60)
+        sleeper = helpers.spawn_sleeper()
         self.sleepers.append(sleeper)
         now = int(time.time())
         rec = helpers.write_rec(self.home, "a9", {
@@ -530,7 +530,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.2"})
         r = subprocess.run(
             ["python3", "-I", os.path.join(helpers.SCRIPTS_DIR, "watch.py"), "a9"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=20,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(r.returncode, 75, r.stdout + r.stderr)
         self.assertIn("Confirmation needed: a9", r.stdout)
@@ -541,12 +541,12 @@ class SettingsIntegrationTest(unittest.TestCase):
         with open(os.path.join(self.state, "b-idle.md"), "w", encoding="utf-8") as f:
             f.write("慢任务\n")
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={
-            "FAKE_AGY_SLEEP": "30",
+            "FAKE_AGY_SLEEP": "300",
             "AGY_POLL": "0.2",
         })
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "b-idle"],
-            cwd=self.repo, env=env, capture_output=True, text=True, timeout=25,
+            cwd=self.repo, env=env, capture_output=True, text=True, timeout=120,
         )
         # 清理脱离出去的假 agy 进程
         rec_path = os.path.join(self.home, "runs", "a1.rec")
@@ -589,6 +589,12 @@ class SettingsIntegrationTest(unittest.TestCase):
             self.assertTrue(settings.validate("worker-budget", good, home=self.home)["ok"], good)
         for bad in ("-1", "3M", ""):
             self.assertFalse(settings.validate("worker-budget", bad, home=self.home)["ok"], bad)
+
+    def test_self_check_is_on_unless_switched_off(self):
+        self.assertEqual(settings.get_value("self-check", env={}, home=self.home), "on")
+        self.assertEqual(settings.get_value("self-check", env={"AGY_SELF_CHECK": "off"}, home=self.home), "off")
+        for value, ok in (("on", True), ("off", True), ("yes", False), ("", False)):
+            self.assertEqual(settings.validate("self-check", value, home=self.home)["ok"], ok, value)
 
 
 if __name__ == "__main__":

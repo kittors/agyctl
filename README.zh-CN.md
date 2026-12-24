@@ -81,7 +81,7 @@ agyctl 由两部分组成：
 编排和审核也可以换成 `codex` 或 `claude`，或者由老板自己来；干活固定用 `agy`。
 
 1. **写说明。** 老板写清目标、范围和验收标准。
-2. **干活。** 写代码、测试，提交到本地。运行期间 `git push` 会被拦住。
+2. **干活。** 写代码、测试，提交到本地，送审前再对着验收标准自查一遍，有问题当场改掉。运行期间 `git push` 会被拦住。
 3. **检查。** 脚本列出事实，例如没提交的文件、被删掉的断言、新跳过的测试。
 4. **审核。** 源码改动不超过 200 行，而且没动界面、CI、权限和数据的走快审，用 `agy` 审核时会换轻一些的模型；其余细审。
 5. **出结论。** 通过、返工，或者有问题要问老板。需要返工就直接交回去改，同一个任务最多返工 4 轮。
@@ -184,11 +184,12 @@ agyctl unset reviewer
 | `planner-effort`、`reviewer-effort`、`worker-effort` | `auto` | 这个角色的推理强度 |
 | `mode` | `balanced` | 任务最多占用多少机器资源：`gentle`、`balanced` 或 `extreme` |
 | `workers` | `auto` | 一个任务同时最多几个分身 |
+| `self-check` | `on` | 干活的送审前自查一遍；`off` 不查 |
 | `fix-rounds` | `2` | 先返工几轮，再换做法；`0` 表示不自动返工 |
 | `worker-budget` | `3000000` | 一批用过多少 token 就叫它收尾；`0` 表示不限 |
 | `lang` | `auto` | 界面语言：`en`、`zh`，或跟随系统 |
 
-只想给某个项目换角色或流程设置，就在 `.agy/config.zsh` 里写对应的变量，例如 `AGY_REVIEWER=codex`。`mode`、`lang` 这类整机设置不能按项目改。全部 26 项见[使用手册](references/manual.md)。
+只想给某个项目换角色或流程设置，就在 `.agy/config.zsh` 里写对应的变量，例如 `AGY_REVIEWER=codex`。`mode`、`lang` 这类整机设置不能按项目改。全部 27 项见[使用手册](references/manual.md)。
 
 ## 文件位置
 
@@ -216,7 +217,7 @@ agyctl unset reviewer
 测试用的是假的 `agy`、`codex` 和 `claude`，不需要账号：
 
 ```bash
-python3 -m unittest discover -s tests -t .
+sh tests/run.sh
 ```
 
 发现问题请[提 issue](https://github.com/kittors/agyctl/issues)。

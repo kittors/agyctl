@@ -46,7 +46,7 @@ SETTINGS_ROLES = ("boss", "planner", "reviewer", "worker")
 SETTINGS_ROLE_COLS = ("tool", "model", "effort")
 SETTINGS_GROUPS = (
     ("set.group.concurrency", ("mode", "heavy", "workers", "solo-wait", "mem-floor", "cpu-floor")),
-    ("set.group.flow", ("fix-rounds", "boss-context", "idle", "review-fast-model", "worker-context", "worker-budget", "ask-effort")),
+    ("set.group.flow", ("self-check", "fix-rounds", "boss-context", "idle", "review-fast-model", "worker-context", "worker-budget", "ask-effort")),
     ("set.group.ui", ("lang",)),
 )
 
@@ -2547,6 +2547,8 @@ def _format_setting_value(item, footer, lang, settings_data=None):
         return _tr("set.budget_cap", lang, val=_fmt_tokens(val, lang))
     if alias == "idle":
         return _tr("set.minutes", lang, val=val)
+    if alias == "self-check":
+        return _tr("set.opt.switch_off" if str(val).strip() == "off" else "set.opt.switch_on", lang)
     return val
 
 
@@ -2607,6 +2609,7 @@ def _build_option_entries(item, options, lang):
             "balanced": _tr("mode.balanced", lang),
             "extreme": _tr("mode.extreme", lang),
         },
+        "self-check": {"on": _tr("set.opt.switch_on", lang), "off": _tr("set.opt.switch_off", lang)},
         "heavy": {"auto": _tr("tui.set.auto_plain", lang)},
         "workers": {"auto": _tr("tui.set.auto_plain", lang)},
         "boss": {"auto": _tr("set.tool.auto", lang)},

@@ -6,6 +6,7 @@
 用法：python3 -I stream.py <批次.json> <runs 目录> <编号>"""
 import json
 import os
+import re
 import sys
 import time
 
@@ -237,6 +238,22 @@ def describe(su):
     return name, short(f"{name} {arg}".strip(), 140)
 
 
+def test_mark(su):
+    """跑命令的步骤顺手记下是不是在跑测试、点了哪些测试文件，交活前自查用。只记文件名：命令原文可能带口令。"""
+    info = su.get("tool_info") or {}
+    name = (su.get("tool_name") or info.get("name") or "").lower()
+    if not name.endswith(("run_command", "command", "run_checks")):
+        return {}
+    try:
+        text = json.dumps(info.get("parameters") or {}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return {}
+    if not cmdparse.runs_tests(text):
+        return {}
+    files = cmdparse.test_files(text)[:60]
+    return {"test": 1, "tests": files} if files else {"test": 1}
+
+
 def last_line(output):
     if not isinstance(output, str):
         return ""
@@ -365,11 +382,11 @@ def main(argv=None):
                             subs += 1
                             desc = "[子代理] " + desc
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **test_mark(su)}, ensure_ascii=False))
                     elif desc != started[idx] and started[idx].count(" ") == 0:
                         # 第一次只拿到工具名，参数后到：补上说明
                         started[idx] = desc
-                        append(steps, json.dumps({"i": idx, "d": desc}, ensure_ascii=False))
+                        append(steps, json.dumps({"i": idx, "d": desc, **test_mark(su)}, ensure_ascii=False))
                 elif state in ("DONE", "ERROR"):
                     dur = su.get("duration_seconds")
                     info = su.get("tool_info") or {}

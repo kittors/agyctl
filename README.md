@@ -78,7 +78,7 @@ The screenshots show the real program with demo data. [`docs/demo.py`](docs/demo
 The planner and reviewer can also run on `codex` or `claude`, or be handled by the boss. The worker always runs on `agy`.
 
 1. **Brief.** The boss writes down the goal, the scope and the acceptance criteria.
-2. **Work.** The worker codes, tests and commits locally. `git push` is blocked while it runs.
+2. **Work.** The worker codes, tests and commits locally, then goes over its own work once against the criteria and fixes what it finds. `git push` is blocked while it runs.
 3. **Check.** A script lists facts such as uncommitted files, deleted assertions and newly skipped tests.
 4. **Review.** Changes of up to 200 source lines that don't touch the UI, CI, permissions or data get a quick review, with a lighter model when the reviewer is `agy`. Everything else gets a full one.
 5. **Verdict.** The result is a pass, rework, or a question for the boss. Rework goes straight back to the worker, up to four rounds per task.
@@ -181,11 +181,12 @@ These are the ones you're most likely to change:
 | `planner-effort`, `reviewer-effort`, `worker-effort` | `auto` | The reasoning effort for that role |
 | `mode` | `balanced` | How much of the machine tasks may use: `gentle`, `balanced` or `extreme` |
 | `workers` | `auto` | How many forks a task may have at once |
+| `self-check` | `on` | The worker goes over its own work once before review; `off` skips this |
 | `fix-rounds` | `2` | Rework rounds before trying a different approach; `0` turns automatic rework off |
 | `worker-budget` | `3000000` | Tokens a batch may use before it is told to wrap up; `0` means no limit |
 | `lang` | `auto` | Interface language: `en`, `zh` or the system language |
 
-To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) covers all 26 settings.
+To override a role or flow setting for one project, put its variable in `.agy/config.zsh`, for example `AGY_REVIEWER=codex`. Machine-wide settings such as `mode` and `lang` can't be set per project. The [manual](references/manual.md) (in Chinese) covers all 27 settings.
 
 ## Files
 
@@ -213,7 +214,7 @@ To override a role or flow setting for one project, put its variable in `.agy/co
 The tests use fake `agy`, `codex` and `claude` commands, so they need no account:
 
 ```bash
-python3 -m unittest discover -s tests -t .
+sh tests/run.sh
 ```
 
 Found a bug? [Open an issue](https://github.com/kittors/agyctl/issues).

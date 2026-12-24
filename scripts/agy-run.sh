@@ -124,6 +124,7 @@ FIX_TOTAL=${AGY_FIX_TOTAL:-4}
 BOSS_CONTEXT=${AGY_BOSS_CONTEXT:-150000}
 WORKER_CONTEXT=${AGY_WORKER_CONTEXT:-200000}
 WORKER_BUDGET=${AGY_WORKER_BUDGET:-3000000}
+SELF_CHECK=${AGY_SELF_CHECK:-on}
 TIMEOUT=${AGY_TIMEOUT:-0s}
 RULES=$STATE/rules.md
 [[ -s $RULES ]] || RULES=$SKILL/references/agy-rules.md
@@ -198,7 +199,7 @@ if [[ $ROLE == worker ]]; then
   rec pid $$
 else
   hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
-    CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT WORKER_BUDGET TITLE BASE_REV CLIENT BY VIA HOST PROJ
+    CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT WORKER_BUDGET SELF_CHECK TITLE BASE_REV CLIENT BY VIA HOST PROJ
 fi
 fi
 keep_awake "$$"
@@ -323,6 +324,7 @@ run_agy_once() {
   local run_log="$STATE/$run_batch.log"
   local max_net_retries=${AGY_NET_MAX_RETRIES:-3}
   local net_retries=0
+  local first_json="" ck=""  # 自查前的结果、给它的自查说明；first_json 不为空表示已经在自查
   net_exhausted=0
   net_reason=""
   quota_hhmm=""
@@ -354,6 +356,20 @@ run_agy_once() {
     rc=$?
     if (( rc == 0 )); then
       AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/gate.py" quota-clear >/dev/null 2>&1 || true
+      # 交活前自查一次：同一个会话接着查，还算在这一批里。返工批已经有具体意见，不再自查
+      if (( ${SELF_CHECK_NOW:-0} )) && [[ -z $first_json ]]; then
+        ck=$(python3 -I "$SKILL/scripts/selfcheck.py" prompt "$STATE" "$run_batch" "$run_code" "$RUNS" "$ROOT" "$BASE_REV" 2>/dev/null || true)
+        if [[ -n $ck ]] && cp -f "$STATE/$run_batch.json" "$STATE/.first-$run_batch.json" 2>/dev/null; then
+          first_json="$STATE/.first-$run_batch.json"
+          print -r -- "selfcheck=1" >> "$RUNS/$run_code.rec"
+          (( ${WORKER_BUDGET:-0} > SELF_CHECK_BUDGET )) && print -r -- "budget=$SELF_CHECK_BUDGET" >> "$RUNS/$run_code.rec"
+          print -r -- "--- self check ---" >> "$run_log"
+          cur_prompt=$ck
+          cur_extra=(--conversation "$(sed -n 's/^conv=//p' "$RUNS/$run_code.rec" | tail -1)")
+          net_retries=0
+          continue
+        fi
+      fi
       break
     fi
     local is_net=0 nline=""
@@ -411,6 +427,7 @@ PY
       if [[ -n $rconv && $rconv != "?" ]]; then
         cur_extra=(--conversation "$rconv")
         cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"
+        [[ -n $first_json ]] && cur_prompt="刚才断网中断，接着自查。"$'\n\n'"$ck"  # 断在说明送到之前，会话里就没有它
       else
         cur_prompt="刚才断网中断，先看 git status 和待办，接着做。"$'\n\n'"$run_prompt"
       fi
@@ -424,6 +441,17 @@ PY
     fi
     break
   done
+  if [[ -n $first_json ]]; then
+    # 自查没跑成（限流、断网、出错）不连累已经做完的活；被人停掉的照样停
+    if (( rc < 128 )); then
+      print -r -- "selfcheck_tokens=$(python3 -I "$SKILL/scripts/selfcheck.py" merge "$first_json" "$STATE/$run_batch.json" "$rc" 2>/dev/null)" >> "$RUNS/$run_code.rec"
+      (( rc != 0 )) && print -r -- "selfcheck=failed" >> "$RUNS/$run_code.rec"
+      rc=0
+      net_exhausted=0
+      quota_hhmm=""
+    fi
+    rm -f "$first_json"
+  fi
   print -r -- "end $(date '+%F %T') exit=$rc" >> "$run_log"
 
   local summary
@@ -467,7 +495,7 @@ PY
   subs=$(sed -n 's/^subagents=//p' "$RUNS/$run_code.rec" | tail -1)
   note=$warn
   [[ -n $subs ]] && note="${note:+$note；}用了 $subs 次自带子代理（规则不允许）"
-  grep -q '^over_budget=' "$RUNS/$run_code.rec" && note="${note:+$note；}用量过了单批上限 $WORKER_BUDGET，已叫它收尾"
+  grep -q '^over_budget=' "$RUNS/$run_code.rec" && note="${note:+$note；}用量过了上限 $(sed -n 's/^budget=//p' "$RUNS/$run_code.rec" | tail -1)，已叫它收尾"
   asked=0
   [[ -s $STATE/$run_batch.ask.md ]] && asked=1
   {
@@ -506,6 +534,7 @@ PY
   fi
 }
 
+integer SELF_CHECK_BUDGET=600000  # 自查最多用这么多 token，超了也叫它收尾
 STOPPED_AT=""
 STOP_REASON=""
 STOP_REMAIN=()
@@ -578,7 +607,11 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
   [[ -n $PREV ]] && rm -f "$PREV"
   PREV="$STATE/.prev-$CUR_B.json"
   write_prev_snapshot "$PREV" "$FIRST_USE_RESUME"
+  # 只有要送审的首批才自查；分身由负责人看，不送审的由老板看
+  SELF_CHECK_NOW=0
+  [[ $SELF_CHECK == on && $ROLE != worker && $NO_REVIEW != 1 && $REVIEWER_TOOL != boss ]] && SELF_CHECK_NOW=1
   run_agy_once "$CUR_CODE" "$CUR_B" "$PROMPT" "$PREV" "$FIRST_USE_RESUME" "${EXTRA[@]}"
+  SELF_CHECK_NOW=0
   [[ $conv != "?" && -n $conv ]] && CUR_CONV=$conv
 
   # 单批模式下若不符合自动审核条件，保持原行为直接结束
