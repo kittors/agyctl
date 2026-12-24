@@ -74,7 +74,9 @@ def _step(ts, act, act_st, target, res, res_st, dur, dur_st):
 
 def _tasks_target(conc, req):
     return {
-        0: [(0, "任务", "accent_bold"), (7, "设置", "dim"), _r("11:42:07", "dim")],
+        0: [
+            (0, "任务", "accent_bold"), (7, "统计", "dim"), (14, "设置", "dim"), (21, "关于", "dim"), _r("11:42:07", "dim"),
+        ],
         1: LINE,
         2: [(0, "并发", "dim"), (5, "3", "white"), (7, "个", "bold"), _r("近 1 小时最高 6 个", "dim")] + conc,
         3: [(0, "请求", "dim"), (5, "11", "white"), (8, "次/分", "bold"), _r("最高 7 次", "dim")] + req,
@@ -105,7 +107,7 @@ def _tasks_target(conc, req):
         26: LINE,
         27: [
             (0, "↑↓", "normal"), (3, "选择", "dim"), (10, "回车", "normal"), (15, "查看", "dim"),
-            (22, "Tab", "normal"), (26, "设置", "dim"), (33, "q", "normal"), (35, "退出", "dim"),
+            (22, "Tab", "normal"), (26, "切换", "dim"), (33, "q", "normal"), (35, "退出", "dim"),
         ],
     }
 
@@ -117,12 +119,12 @@ LOG_TARGET = {
     3: _step("11:35:43", "查", "dim", "SoftEdgeColor", "18 处", "dim", "2 秒", "dim"),
     4: _step("11:35:53", "读", "dim", "chat_follow_release_test.go", "✗ 文件不存在", "failed", "2 秒", "dim"),
     5: _step("11:36:04", "改", "cyan", "native_scroll.go", "", "", "17 秒", "normal"),
-    6: _step("11:36:33", "跑", "violet", "make check-fast", "✗ 2 个没通过", "failed", "1 分 12 秒", "warn"),
+    6: [(-2, "›", "accent")] + _step("11:36:33", "跑", "violet", "make check-fast", "✗ 2 个没通过", "failed", "1 分 12 秒", "warn"),
     7: [(0, "●", "accent"), (14, "想下一步", "accent"), _r("9 秒", "accent")],
     26: LINE,
     27: [
-        (0, "↑↓", "normal"), (3, "滚动", "dim"), (10, "End", "normal"), (14, "追最新", "dim"),
-        (23, "Esc", "normal"), (27, "返回", "dim"),
+        (0, "↑↓", "normal"), (3, "选择", "dim"), (10, "回车", "normal"), (15, "看这一步", "dim"),
+        (26, "End", "normal"), (30, "追最新", "dim"), (39, "Esc", "normal"), (43, "返回", "dim"),
     ],
 }
 

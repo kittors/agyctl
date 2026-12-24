@@ -18,6 +18,8 @@
 | 打开老板 | `agyctl boss` | 按 `boss` 设置在当前目录打开 `claude`/`codex`/`agy`；设 `auto` 时说明跟随当前会话 |
 | 查代码/日志 | `<skill>/scripts/ask.sh '<问题>' [...]` / `-f <文件>` / `--resume <编号> '<追问>'` | 只读查询，不占目录锁，同时最多 3 个；强度默认 `high`（`ask-effort`），打印不超过 15 行短结论并存全文到 `<状态目录>/ask/<编号>.md` |
 | 配置与界面 | `agyctl config` / `agyctl set [<项> <值>]` / `agyctl unset <项>` / `agyctl` | 查看或修改 27 项设置；不带参数打开全屏 TUI |
+| 统计 | `agyctl stats` | 近 7 天的 token、任务数、时长、费用；全屏界面按 `2` 看图表 |
+| 项目主页 | `agyctl star` / `agyctl issue` / `agyctl pr` / `agyctl version` | 点星 / 报问题 / 提 PR / 看版本 |
 | 手册 | 读 `<skill>/references/manual.md` | `/agy help` 或用户问用法时原样发送 |
 
 ## 编号和组

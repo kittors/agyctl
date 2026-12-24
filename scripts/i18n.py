@@ -234,7 +234,7 @@ MESSAGES = {
     "set.role.planner": ("Planner", "编排"),
     "set.role.reviewer": ("Reviewer", "审核"),
     "set.role.worker": ("Worker", "干活"),
-    "set.tool.auto": ("Follow session", "跟随会话"),
+    "set.tool.auto": ("This session", "跟随会话"),
     "set.tool.boss": ("Follow boss", "老板自己做"),
     "set.role_desc.boss": (
         "Whichever session dispatches tasks and reads verdicts",
@@ -472,7 +472,9 @@ MESSAGES = {
 
     # TUI 全屏界面
     "tui.tab.runs": ("Tasks", "任务"),
+    "tui.tab.stats": ("Stats", "统计"),
     "tui.tab.settings": ("Settings", "设置"),
+    "tui.tab.about": ("About", "关于"),
     "tui.sec.running": ("Running", "正在跑"),
     "tui.sec.recent": ("Recent", "最近完成"),
     "tui.more_forks": ("+{n} forks", "+{n} 分身"),
@@ -495,7 +497,7 @@ MESSAGES = {
     "tui.detail.log_item": ("Run log", "运行日志"),
     "tui.detail.latest_step": ("Latest step: {step}", "最近一步：{step}"),
     "tui.detail.tell_item": ("Send a note", "给它插话"),
-    "tui.detail.tell_hint": ("Read after finishing its current step", "它做完手上这一项就会看到"),
+    "tui.detail.tell_hint": ("Read after its current step", "它做完手上这一项就会看到"),
     "tui.detail.prio_up": ("Raise priority", "提高优先级"),
     "tui.detail.prio_up_hint": ("Run its heavy jobs first in queue", "排队时先跑它的重活"),
     "tui.detail.prio_cancel": ("Clear priority", "取消优先"),
@@ -516,7 +518,7 @@ MESSAGES = {
     "tui.detail.todo_more": ("... {n} more", "还有 {n} 项"),
     "tui.detail.stop_item": ("Stop task", "停掉"),
     "tui.detail.stop_hint": ("Can resume later without losing work", "之后可以接着做"),
-    "tui.detail.stop_hint_forks": ("{n} fork(s) stop too; can resume later", "{n} 个分身也会一起停，之后可以接着做"),
+    "tui.detail.stop_hint_forks": ("{n} fork(s) stop too; resumable", "{n} 个分身也会一起停，之后可以接着做"),
     "tui.detail.running_for": ("{dur} elapsed", "已经 {dur}"),
     "tui.detail.not_found": ("Task {code} not found.", "找不到任务 {code}。"),
     "tui.detail.report_title": ("{code}  Report", "{code}  汇报"),
@@ -549,24 +551,40 @@ MESSAGES = {
     "tui.too_small": ("Window too small; make it wider.", "窗口太小，拉大一点"),
     "tui.page": ("Page {cur}/{total}", "第 {cur}/{total} 页"),
     "tui.hints.runs": (
-        "↑↓ Move   Enter Open   Tab Settings   q Quit",
-        "↑↓ 选择   回车 查看   Tab 设置   q 退出",
+        "↑↓ Move   Enter Open   Tab Switch   q Quit",
+        "↑↓ 选择   回车 查看   Tab 切换   q 退出",
     ),
     "tui.hints.runs_paged": (
-        "↑↓ Move   ←→ Page   Enter Open   Tab Settings   q Quit",
-        "↑↓ 选择   ←→ 翻页   回车 查看   Tab 设置   q 退出",
+        "↑↓ Move   ←→ Page   Enter Open   Tab Switch   q Quit",
+        "↑↓ 选择   ←→ 翻页   回车 查看   Tab 切换   q 退出",
     ),
     "tui.hints.settings": (
-        "↑↓ Move   ←→ Column   Enter Edit   Tab Tasks   q Quit",
-        "↑↓ 选择   ←→ 换列   回车 修改   Tab 任务   q 退出",
+        "↑↓ Move   ←→ Column   Enter Edit   Tab Switch   q Quit",
+        "↑↓ 选择   ←→ 换列   回车 修改   Tab 切换   q 退出",
+    ),
+    "tui.hints.stats": (
+        "←→ Range   r Refresh   Tab Switch   q Quit",
+        "←→ 换时间范围   r 刷新   Tab 切换   q 退出",
     ),
     "tui.hints.detail": (
         "↑↓ Scroll   ←→ Page   Enter Actions   Esc Back",
         "↑↓ 滚动   ←→ 翻页   回车 操作   Esc 返回",
     ),
+    "tui.hints.about": (
+        "↑↓ Move   Enter Open in browser   Tab Switch   q Quit",
+        "↑↓ 选择   回车 在浏览器打开   Tab 切换   q 退出",
+    ),
+    "tui.hints.step": (
+        "↑↓ Scroll   ←→ Previous / next step   Esc Back",
+        "↑↓ 滚动   ←→ 上一步 / 下一步   Esc 返回",
+    ),
+    "tui.hints.procs": (
+        "↑↓ Move   r Refresh   Esc Back",
+        "↑↓ 选择   r 刷新   Esc 返回",
+    ),
     "tui.hints.log": (
-        "↑↓ Scroll   ←→ Page   End Follow   Esc Back",
-        "↑↓ 滚动   ←→ 翻页   End 追最新   Esc 返回",
+        "↑↓ Move   ←→ Page   Enter Open step   End Follow   Esc Back",
+        "↑↓ 选择   ←→ 翻页   回车 看这一步   End 追最新   Esc 返回",
     ),
     "tui.hints.menu": (
         "↑↓ Move   Enter Select   Esc Close",
@@ -648,18 +666,124 @@ MESSAGES = {
     "tui.filter.live_only": ("running only", "只看在跑"),
     "tui.refreshed": ("Refreshed.", "已刷新。"),
     "tui.help.title": ("Help", "帮助"),
+    "stats.weekdays": ("Mon Tue Wed Thu Fri Sat Sun", "周一 周二 周三 周四 周五 周六 周日"),
+    "stats.range.today": ("Today", "今天"),
+    "stats.range.yesterday": ("Yesterday", "昨天"),
+    "stats.range.week": ("Last 7 days", "近 7 天"),
+    "stats.asof": ("{day}, as of {hhmm}", "{day}，截至 {hhmm}"),
+    "stats.loading": ("Reading the last 7 days ...", "正在读近 7 天的记录…"),
+    "stats.none": ("Nothing yet", "还没有数据"),
+    "stats.kpi.tokens": ("Tokens", "用量"),
+    "stats.kpi.tasks": ("Tasks", "任务"),
+    "stats.kpi.first": ("First-pass", "一次过审"),
+    "stats.kpi.work": ("Work time", "干活时长"),
+    "stats.kpi.cost": ("Review cost", "审核费用"),
+    "stats.kpi.review_n": ("Reviews", "审核次数"),
+    "stats.kpi.reviews": ("{n} reviews", "{n} 次审核"),
+    "stats.kpi.review_one": ("{n} review", "{n} 次审核"),
+    "stats.kpi.used": ("used {n}", "用量 {n}"),
+    "stats.kpi.per_day": ("{n} a day", "平均每天 {n}"),
+    "stats.kpi.vs_same.times": ("{n}x vs yesterday", "昨天此时的 {n} 倍"),
+    "stats.kpi.vs_same.more": ("+{n}% vs yesterday", "比昨天此时多 {n}%"),
+    "stats.kpi.vs_same.less": ("-{n}% vs yesterday", "比昨天此时少 {n}%"),
+    "stats.kpi.vs_day.times": ("{n}x the day before", "前一天的 {n} 倍"),
+    "stats.kpi.vs_day.more": ("+{n}% vs day before", "比前一天多 {n}%"),
+    "stats.kpi.vs_day.less": ("-{n}% vs day before", "比前一天少 {n}%"),
+    "stats.kpi.live": ("{n} running", "{n} 个在跑"),
+    "stats.kpi.fixes": ("+ {n} reworked", "另有返工 {n} 次"),
+    "stats.kpi.of": ("{a} of {b}", "{b} 个里 {a} 个"),
+    "stats.kpi.no_review": ("no reviews yet", "还没有审核"),
+    "stats.kpi.peak": ("up to {n} at once", "最多同时 {n} 个"),
+    "stats.chart.hour": ("Tokens by hour", "每小时用量"),
+    "stats.chart.day": ("Tokens by day", "每天用量"),
+    "stats.legend.work": ("Work", "干活"),
+    "stats.legend.review": ("Review and planning", "审核与方案"),
+    "stats.rank.models": ("Models", "模型"),
+    "stats.rank.projects": ("Projects", "项目"),
+    "stats.time.title": ("Where the time went", "时间花在哪"),
+    "stats.time.think": ("Thinking", "思考"),
+    "stats.time.run": ("Commands", "跑命令"),
+    "stats.time.files": ("Files", "读写文件"),
+    "stats.time.wait": ("Queued", "排队"),
+    "stats.cmds.title": ("Slowest commands", "最耗时的命令"),
+    "stats.cmds.count": ("{n}x", "{n} 次"),
+    "step.sec.cmd": ("Command", "命令"),
+    "step.sec.cmds": ("Commands ({n})", "{n} 条命令"),
+    "step.sec.what": ("Step", "做了什么"),
+    "step.sec.out": ("Output", "输出"),
+    "step.sec.found": ("Results", "找到的"),
+    "step.sec.last": ("Last line", "最后一行"),
+    "step.sec.err": ("Error", "报错"),
+    "step.sec.query": ("Looking for", "在找什么"),
+    "step.sec.file": ("File", "文件"),
+    "step.sec.diff": ("Changed", "改动"),
+    "step.sec.todo": ("Checklist", "待办清单"),
+    "step.sec.params": ("Parameters", "参数"),
+    "step.meta.start": ("Started", "开始"),
+    "step.meta.dur": ("Took", "用时"),
+    "step.meta.live": ("Running for", "已跑"),
+    "step.meta.exit": ("Exit code", "退出码"),
+    "step.meta.cwd": ("Folder", "目录"),
+    "step.lines": ("{n} lines", "{n} 行"),
+    "step.cut": ("... {n} lines left out ...", "… 中间省略 {n} 行 …"),
+    "step.no_out": ("No output", "没有输出"),
+    "step.too_big": ("This run already recorded too much, so the output was not kept.", "这一批记录得太多了，这一步的输出没有留下。"),
+    "step.no_diff": ("No recorded change", "没有记录到改动"),
+    "step.new_file": ("new file", "新文件"),
+    "step.file_now": ("{n} lines, as the file is now", "共 {n} 行，显示的是文件现在的内容"),
+    "step.file_range": (", showing {a}-{b}", "，这里是第 {a}–{b} 行"),
+    "step.file_gone": ("The file is gone or too large to show.", "文件已经不在，或者太大不便显示。"),
+    "step.old": ("This step ran on an older version that only kept a summary.", "这一步是旧版本跑的，当时只留了摘要，没有完整内容。"),
+    "step.pos": ("step {a} of {b}", "第 {a} / {b} 步"),
+    "step.first": ("Already at the first step.", "已经是第一步。"),
+    "step.last": ("Already at the last step.", "已经是最后一步。"),
+    "procs.title": ("Processes", "进程"),
+    "procs.hint": ("What it is running right now", "看它现在跑着哪些程序"),
+    "procs.count": ("{n} running", "{n} 个"),
+    "procs.loading": ("Looking at running processes ...", "正在看有哪些进程…"),
+    "procs.none": ("No program is running right now; the model is thinking.", "现在没有在跑的程序，模型在思考。"),
+    "procs.col.mem": ("Memory", "内存"),
+    "procs.col.dur": ("Time", "已跑"),
+    "procs.col.port": ("Port", "端口"),
+    "procs.col.cmd": ("Command", "命令"),
+    "procs.pid": ("PID", "进程号"),
+    "procs.listen": ("Listening on", "监听"),
+    "about.tagline": (
+        "Hand coding work to background agents, with review and rework built in.",
+        "把活派给后台的模型，审核和返工自动做完，你只看结论。",
+    ),
+    "about.star": ("Star the project", "给项目点星"),
+    "about.star.desc": ("Opens the project page; the Star button is at the top right", "打开项目页，右上角就是 Star 按钮"),
+    "about.issue": ("Report a problem", "报告问题"),
+    "about.issue.desc": ("Opens a bug report with your version and system filled in", "打开问题表单，版本和系统信息已经填好"),
+    "about.issue.note": ("you can edit everything before sending", "内容都能改，点提交才会发出"),
+    "about.idea": ("Suggest a feature", "提个建议"),
+    "about.idea.desc": ("Tell us what is missing or what gets in your way", "想要什么功能、哪里不顺手，都可以写"),
+    "about.pr": ("Open a pull request", "提交代码"),
+    "about.pr.desc": ("How to fork, test a change and send it in", "怎么复制一份、怎么测、怎么提 PR"),
+    "about.releases": ("Release notes", "发布说明"),
+    "about.releases.desc": ("What changed in each version", "每一版改了什么"),
+    "about.sec.machine": ("This computer", "这台电脑"),
+    "about.info.version": ("Version", "版本"),
+    "about.info.system": ("System", "系统"),
+    "about.info.python": ("Python", "Python"),
+    "about.info.agy": ("agy", "agy"),
+    "about.info.terminal": ("Terminal", "终端"),
+    "about.info.home": ("Data folder", "数据目录"),
+    "about.opened": ("Opened {url} in your browser.", "已在浏览器打开 {url}"),
+    "about.no_browser": ("No browser here. Open this address: {url}", "这里打不开浏览器，请手动打开：{url}"),
     "tui.help.keys_title": ("Keys", "常用按键"),
     "tui.help.keys": (
         "  ↑↓ / ←→      Move / turn page (also j/k, PgUp/PgDn, g/G)\n"
         "  Enter        Open details, item, or edit setting\n"
-        "  Tab          Switch between Tasks and Settings (also 1/2)\n"
+        "  Tab          Next tab (also 1-4)\n"
         "  Esc          Go back one level (won't quit home)\n"
         "  q            Quit    ?  Help    r  Refresh\n"
         "  Extras       l Log  t Note  s Stop  a Show finished  / Filter\n"
         "  Mouse        Click to select, wheel to scroll",
         "  ↑↓ / ←→      移动 / 翻页（也支持 j/k、PgUp/PgDn、g/G）\n"
         "  回车         查看详情、打开选中项或修改设置\n"
-        "  Tab          在「任务」和「设置」之间切换（也支持 1/2）\n"
+        "  Tab          切换页签（也支持 1–4）\n"
         "  Esc          返回上一层（首页按 Esc 不退出）\n"
         "  q            退出    ?  帮助    r  刷新\n"
         "  其他快捷键   l 看日志  t 插话  s 停掉  a 含已完成  / 筛选\n"
@@ -788,6 +912,12 @@ MESSAGES = {
     "cli.help.cmd_config": ("Show current settings", "看当前各项设置"),
     "cli.help.cmd_set": ("Open settings UI, or change a global setting", "打开设置页，或改一项全机设置"),
     "cli.help.cmd_unset": ("Reset a global setting to default", "移除一项全机设置"),
+    "cli.help.sec_project": ("Project on GitHub", "项目主页"),
+    "cli.help.cmd_stats": ("Tokens, tasks and time for the last 7 days", "近 7 天的用量、任务和时长"),
+    "cli.help.cmd_star": ("Open the project page to star it", "打开项目页去点星"),
+    "cli.help.cmd_issue": ("Report a problem, version filled in", "报告问题，版本信息自动填好"),
+    "cli.help.cmd_pr": ("How to send a pull request", "看怎么提交代码"),
+    "cli.help.cmd_version": ("Show the version", "看版本号"),
     "cli.help.cmd_help": ("Show this help", "显示帮助"),
 
     # CLI config / set / unset
@@ -1738,6 +1868,10 @@ def translate_step_output(step_dict, action_kind="do", lang=None):
         else:
             reason = t("step.res.failed", cur_lang)
         return f"✗ {reason}", "failed"
+    if action_kind == "run" and str(step_dict.get("c") or "0") != "0":
+        # 退出码比最后一行输出可靠；测试写了几项没过的，照样写项数
+        m = _TESTS_FAIL_CNT_RE.search(o)
+        return "✗ " + (t("step.res.tests_fail", cur_lang, n=m.group(1)) if m else t("step.res.fail", cur_lang)), "failed"
     if not o:
         return "", "dim"
     m = _OUT_LINES_BYTES_RE.match(o)

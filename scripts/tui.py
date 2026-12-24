@@ -16,17 +16,24 @@ import time
 import tty
 import unicodedata
 
+import about
 import activity
 import boss_info
 import gate
 import i18n
 import metrics
 import palette
+import procs
 import session
 import settings
+import stats
 import status
+import stepstore
 import stop
 import tell
+import tui_about
+import tui_stats
+import tui_step
 import watch
 
 MIN_WIDTH = 50
@@ -34,6 +41,9 @@ MIN_HEIGHT = 10
 MAX_CONTENT_W = 110
 REFRESH_INTERVAL = 2.0
 RECENT_DAYS_SEC = 7 * 86400
+STATS_INTERVAL = 10.0
+PROCS_INTERVAL = 4.0
+TABS = ("runs", "stats", "settings", "about")
 
 BARS_BASE = 0xF5000
 BARS_LEVELS = 14
@@ -51,7 +61,7 @@ SETTINGS_GROUPS = (
 )
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-_SAFE_SYMBOLS = set("●◌✓■✗✘✔✕✖!└›‹—…·↑↓←→─│┌┐┘┤├┬┴┼•▁▂▃▄▅▆▇")
+_SAFE_SYMBOLS = set("●◌✓■✗✘✔✕✖!└›‹—…·↑↓←→─━│┌┐┘┤├┬┴┼•▁▂▃▄▅▆▇█★❯")
 _NO_LINE_START = set("，。、；：！？）》】」』”’、,.!?;:)]}%…—")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
@@ -1770,14 +1780,14 @@ def has_bars_font(env=None, platform=None):
 
 
 def new_state(runs_data=None, settings_data=None, now=None, width=80, height=24, lang=None, initial_tab="runs", only_live=True, bars_font=None):
-    """构造初始 TUI 状态；initial_tab 支持 'runs' 或 'settings'；默认只显示在跑任务。"""
+    """构造初始 TUI 状态；initial_tab 是 TABS 里的一个；默认只显示在跑任务。"""
     now = time.time() if now is None else now
     rd = runs_data or {"runs": [], "groups": [], "sessions": {}, "footer": {"heavy": "idle", "pressure": "?"}}
     sd = settings_data or {"ok": True, "items": [], "root": "", "state": ""}
     cur_lang = lang if lang in ("en", "zh") else _resolve_state_lang(settings_data=sd)
     rows = build_rows(rd, only_live=only_live, filter_text="", now=now, lang=cur_lang)
     sels = _selectable_indices(rows)
-    tab = "settings" if initial_tab == "settings" else "runs"
+    tab = initial_tab if initial_tab in TABS else "runs"
     use_bars_font = has_bars_font() if bars_font is None else bool(bars_font)
     return {
         "tab": tab,
@@ -1795,6 +1805,11 @@ def new_state(runs_data=None, settings_data=None, now=None, width=80, height=24,
         "settings_idx": 0,
         "settings_col": 0,
         "settings_scroll": 0,
+        "stats": None,
+        "stats_range": "today",
+        "stats_at": 0.0,
+        "about": None,
+        "about_idx": 0,
         "overlay": None,
         "detail_stack": [],
         "message": "",
@@ -2257,6 +2272,15 @@ def _build_detail_overlay(code, run, all_rs, sessions, now, lang, meta=None, pre
             "summary": summary,
             "selectable": True,
         })
+    if is_live and not is_codex and not is_ask and run.get("st") == "running":
+        view_entries.append({
+            "kind": "item",
+            "key": "view:procs",
+            "action": "open_procs",
+            "label": _tr("procs.title", lang),
+            "summary": _tr("procs.hint", lang),
+            "selectable": True,
+        })
     if meta.get("brief_path"):
         view_entries.append({
             "kind": "item",
@@ -2440,6 +2464,47 @@ def _scroll_doc(ov, delta, body_h, total):
         elif nxt >= max_s:
             ov["follow_bottom"] = True
             ov["paused"] = False
+
+
+def _scroll_keys(ov, key, bh, total):
+    """正文页通用的滚动键；认得就滚动并返回 True。"""
+    move = {"UP": -1, "k": -1, "DOWN": 1, "j": 1, "PGUP": -bh, "PGDN": bh, "SPACE": bh, "HOME": -total, "g": -total, "END": total, "G": total}
+    if key not in move:
+        return False
+    _scroll_doc(ov, move[key], bh, total)
+    return True
+
+
+def _log_sel_index(ov):
+    """日志页选中的是第几步；没动过就是最新一步。"""
+    steps = ov.get("steps") or []
+    sel = ov.get("sel")
+    if sel is not None:
+        for i, st in enumerate(steps):
+            if str(st.get("i")) == sel:
+                return i
+    return len(steps) - 1
+
+
+def _log_follow(ov, bh, total):
+    ov["sel"], ov["follow_bottom"], ov["paused"] = None, True, False
+    ov["scroll"] = max(0, total - bh)
+
+
+def _log_move(ov, delta, bh, total):
+    """上下移动选中的步骤；已经在最后一步还往下，就接着滚后面的输出。往回看时停止跟随最新。"""
+    n = len(ov.get("steps") or [])
+    if not n:
+        _scroll_doc(ov, delta, bh, total)
+        return
+    cur, scroll = _log_sel_index(ov), ov.get("scroll", 0)
+    if cur == n - 1 and (delta > 0 or scroll > cur):
+        _scroll_doc(ov, delta, bh, total)
+        return
+    nxt = max(0, min(n - 1, cur + delta))
+    ov["sel"] = str(ov["steps"][nxt].get("i"))
+    ov["scroll"] = max(0, min(nxt, max(scroll, nxt - bh + 1)))
+    ov["follow_bottom"], ov["paused"] = False, True
 
 
 def _doc_lines_for_render(ov, body_w):
@@ -2715,6 +2780,14 @@ def _handle_overlay_key(state, key, actions):
             state["overlay"] = {"type": "help", "scroll": 0}
         return
 
+    if otype == "step":
+        tui_step.step_key(state, ov, key, actions)
+        return
+
+    if otype == "procs":
+        tui_step.procs_key(state, ov, key, actions)
+        return
+
     if otype == "log":
         _, cw = _content_frame(state["width"])
         bh = _text_view_height(state["height"])
@@ -2724,28 +2797,29 @@ def _handle_overlay_key(state, key, actions):
         elif key == "SPACE":
             ov["paused"] = not ov.get("paused", False)
             if not ov["paused"]:
-                ov["follow_bottom"] = True
-                _scroll_doc(ov, total, bh, total)
+                _log_follow(ov, bh, total)
                 _set_msg(state, _tr("tui.log.follow_resumed", lang), "normal")
             else:
                 ov["follow_bottom"] = False
                 _set_msg(state, _tr("tui.log.follow_paused", lang), "warn")
+        elif key == "ENTER":
+            i = _log_sel_index(ov)
+            if i >= 0 and ov.get("steps"):
+                actions.append({"type": "open_step", "code": ov["code"], "i": str(ov["steps"][i].get("i"))})
         elif key in ("UP", "k"):
-            _scroll_doc(ov, -1, bh, total)
+            _log_move(ov, -1, bh, total)
         elif key in ("DOWN", "j"):
-            _scroll_doc(ov, 1, bh, total)
+            _log_move(ov, 1, bh, total)
         elif key in ("LEFT", "PGUP"):
-            _scroll_doc(ov, -bh, bh, total)
+            _log_move(ov, -bh, bh, total)
         elif key in ("RIGHT", "PGDN"):
-            _scroll_doc(ov, bh, bh, total)
+            _log_move(ov, bh, bh, total)
         elif key in ("HOME", "g"):
+            _log_move(ov, -total, bh, total)
             ov["scroll"] = 0
-            ov["follow_bottom"] = False
-            ov["paused"] = True
+            ov["follow_bottom"], ov["paused"] = False, True
         elif key in ("END", "G"):
-            ov["follow_bottom"] = True
-            ov["paused"] = False
-            _scroll_doc(ov, total, bh, total)
+            _log_follow(ov, bh, total)
         elif key == "r":
             actions.append({"type": "open_log", "code": ov["code"]})
         elif key == "?":
@@ -2815,6 +2889,8 @@ def _handle_overlay_key(state, key, actions):
             elif act == "open_log":
                 state["detail_stack"].append(dict(ov))
                 actions.append({"type": "open_log", "code": ov["code"]})
+            elif act == "open_procs":
+                actions.append({"type": "open_procs", "code": ov["code"]})
             elif act == "open_detail":
                 state["detail_stack"].append(dict(ov))
                 actions.append({"type": "open_detail", "code": it["code"]})
@@ -3032,9 +3108,15 @@ def handle_event(state, event):
         if s.get("message") and (s["now"] - float(s.get("message_at") or 0.0)) >= 3.0:
             _set_msg(s, "", "normal")
         actions.append({"type": "refresh"})
+        if s["tab"] == "stats":
+            _want_stats(s, actions)
         ov = s.get("overlay")
         if ov and ov.get("type") == "log" and not ov.get("paused") and not ov.get("done"):
             actions.append({"type": "poll_log", "code": ov["code"]})
+        elif ov and ov.get("type") == "step" and "e" not in ov["step"] and "s" not in ov["step"]:
+            actions.append({"type": "open_step", "code": ov["code"], "i": str(ov["step"].get("i")), "refresh": True})
+        elif ov and ov.get("type") == "procs" and _procs_due(s, ov):
+            actions.append({"type": "load_procs", "code": ov["code"]})
         elif ov and ov.get("type") == "detail" and ov.get("run") and ov["run"].get("st") in ("running", "queued", "new"):
             actions.append({"type": "open_detail", "code": ov["code"], "refresh_in_place": True})
         return s, actions
@@ -3062,6 +3144,21 @@ def handle_event(state, event):
                         ov["run"] = new_r
             else:
                 _rebuild_rows(s)
+        return s, actions
+
+    if etype == "about_data":
+        s["about"] = event["about"]
+        return s, actions
+
+    if etype == "link_done":
+        if event["ok"]:
+            _set_msg(s, _tr("about.opened", lang, url=about.short_url(event["url"])), "normal")
+        else:
+            _set_msg(s, _tr("about.no_browser", lang, url=event["url"]), "warn")
+        return s, actions
+
+    if etype == "stats_data":
+        s["stats"] = event["stats"]
         return s, actions
 
     if etype == "detail_data":
@@ -3096,6 +3193,45 @@ def handle_event(state, event):
         }
         return s, actions
 
+    if etype == "step_data":
+        cur = s.get("overlay")
+        same = bool(cur and cur.get("type") == "step" and cur.get("code") == event["code"])
+        if event.get("refresh") and not (same and str((cur.get("step") or {}).get("i")) == str(event["step"].get("i"))):
+            return s, actions  # 读回来时已经离开这一步了
+        keep = cur if (same and event.get("refresh")) else {}
+        ov = {
+            "type": "step", "code": event["code"], "step": event["step"], "detail": event.get("detail"),
+            "keys": list(event.get("keys") or []), "pos": event.get("pos", 0), "root": event.get("root", ""),
+            "scroll": keep.get("scroll", 0), "procs": keep.get("procs"), "rev": (cur.get("rev") or 0) + 1 if same else 0,
+        }
+        if same and (event.get("refresh") or event.get("replace")):
+            if s["detail_stack"] and s["detail_stack"][-1].get("type") == "log" and event.get("replace"):
+                parent = s["detail_stack"][-1]
+                parent["sel"], parent["follow_bottom"], parent["paused"] = str(event["step"].get("i")), False, True
+                bh = _text_view_height(s["height"])
+                parent["scroll"] = max(0, min(ov["pos"], max(parent.get("scroll", 0), ov["pos"] - bh + 1)))
+        elif cur is not None:
+            s["detail_stack"].append(dict(cur))
+        s["overlay"] = ov
+        ov["procs_at"] = keep.get("procs_at", 0.0)
+        if "e" not in event["step"] and "s" not in event["step"] and _procs_due(s, ov):
+            actions.append({"type": "load_procs", "code": event["code"]})
+        return s, actions
+
+    if etype == "procs_open":
+        if s.get("overlay") is not None:
+            s["detail_stack"].append(dict(s["overlay"]))
+        s["overlay"] = {"type": "procs", "code": event["code"], "procs": None, "sel": None, "scroll": 0}
+        actions.append({"type": "load_procs", "code": event["code"]})
+        return s, actions
+
+    if etype == "procs_data":
+        ov = s.get("overlay")
+        if ov and ov.get("type") in ("step", "procs") and ov.get("code") == event["code"]:
+            ov["procs"] = list(event.get("procs") or [])
+            ov["rev"] = (ov.get("rev") or 0) + 1
+        return s, actions
+
     if etype == "log_data":
         code = event["code"]
         new_lines = list(event.get("lines") or [])
@@ -3121,6 +3257,8 @@ def handle_event(state, event):
             }
             total = _log_total_lines(tmp, cw, now=s.get("now"), lang=lang)
             tmp["scroll"] = max(0, total - bh)
+            if tmp["done"] and tmp["steps"]:
+                tmp["scroll"] = min(tmp["scroll"], len(tmp["steps"]) - 1)  # 选中的那步要看得见
             s["overlay"] = tmp
         else:
             if has_struct:
@@ -3322,6 +3460,34 @@ def handle_event(state, event):
     if etype == "mouse":
         x, y, btn = event.get("x", 0), event.get("y", 0), event.get("button", "click")
         ov = s.get("overlay")
+        if ov and ov.get("type") == "step":
+            if btn in ("wheel_up", "wheel_down"):
+                _, cw = _content_frame(s["width"])
+                total = len(tui_step.lines(ov, cw, lang, s.get("now", time.time())))
+                _scroll_doc(ov, -3 if btn == "wheel_up" else 3, _text_view_height(s["height"]), total)
+            return s, actions
+        if ov and ov.get("type") == "procs":
+            if btn in ("wheel_up", "wheel_down"):
+                tui_step.procs_key(s, ov, "UP" if btn == "wheel_up" else "DOWN", actions)
+            elif btn == "click":
+                i = ov.get("scroll", 0) + y - 3
+                if 0 <= i < len(ov.get("procs") or []) and y < 3 + tui_step._procs_split(s["height"], len(ov["procs"]))[0]:
+                    ov["sel"] = ov["procs"][i]["pid"]
+            return s, actions
+        if ov and ov.get("type") == "log" and ov.get("steps") is not None:
+            _, cw = _content_frame(s["width"])
+            bh = _text_view_height(s["height"])
+            total = _log_total_lines(ov, cw, now=s.get("now"), lang=lang)
+            if btn in ("wheel_up", "wheel_down"):
+                _log_move(ov, -3 if btn == "wheel_up" else 3, bh, total)
+            elif btn == "click" and 2 <= y < 2 + bh:
+                i = ov.get("scroll", 0) + y - 2
+                if 0 <= i < len(ov["steps"]):
+                    key = str(ov["steps"][i].get("i"))
+                    if key == ov.get("sel"):  # 再点一下选中的那步就打开
+                        actions.append({"type": "open_step", "code": ov["code"], "i": key})
+                    ov["sel"], ov["follow_bottom"], ov["paused"] = key, False, True
+            return s, actions
         if ov and ov.get("type") in ("doc", "log", "help"):
             _, cw = _content_frame(s["width"])
             bh = _text_view_height(s["height"])
@@ -3349,16 +3515,23 @@ def handle_event(state, event):
         if ov:
             return s, actions
         ox, _ = _content_frame(s["width"])
-        t1 = _tr("tui.tab.runs", lang)
-        t2 = _tr("tui.tab.settings", lang)
-        t1_end = ox + display_width(t1)
-        t2_start = t1_end + 4
-        t2_end = t2_start + display_width(t2)
         if btn == "click" and y == 0:
-            if ox <= x < t1_end:
-                s["tab"] = "runs"
-            elif t2_start <= x < t2_end:
-                s["tab"] = "settings"
+            for name, x0, x1, _ in _tab_cells(ox, lang):
+                if x0 <= x < x1:
+                    _switch_tab(s, name, actions)
+            return s, actions
+        if s["tab"] == "about":
+            i = y - tui_about.LIST_Y
+            if btn == "click" and 0 <= i < len(about.LINKS):
+                if i == s.get("about_idx"):  # 再点一下选中的那项就打开
+                    actions.append({"type": "open_link", "name": about.LINKS[i]})
+                s["about_idx"] = i
+            return s, actions
+        if s["tab"] == "stats":
+            if btn == "click" and y == 2:
+                for name, x0, x1, _ in tui_stats.range_cells(ox, lang):
+                    if x0 <= x < x1:
+                        s["stats_range"] = name
             return s, actions
         if s["tab"] == "runs":
             start_y, vh = _runs_list_area(s["height"], s["width"], len(s["rows"]), has_sel=bool(_selected_row(s)))
@@ -3421,18 +3594,38 @@ def handle_event(state, event):
         if key == "?":
             s["overlay"] = {"type": "help", "scroll": 0}
             return s, actions
-        if key == "TAB":
-            s["tab"] = "settings" if s["tab"] == "runs" else "runs"
+        if key in ("TAB", "BTAB"):
+            _switch_tab(s, TABS[(TABS.index(s["tab"]) + (1 if key == "TAB" else -1)) % len(TABS)], actions)
             return s, actions
-        if key == "1":
-            s["tab"] = "runs"
-            return s, actions
-        if key == "2":
-            s["tab"] = "settings"
+        if key in tuple(str(i + 1) for i in range(len(TABS))):
+            _switch_tab(s, TABS[int(key) - 1], actions)
             return s, actions
         if key == "r":
             actions.append({"type": "refresh"})
+            if s["tab"] == "stats":
+                s["stats_at"] = 0.0
+                _want_stats(s, actions)
             _set_msg(s, _tr("tui.refreshed", lang), "normal")
+            return s, actions
+
+        if s["tab"] == "about":
+            if key in ("UP", "k"):
+                tui_about.move(s, -1)
+            elif key in ("DOWN", "j"):
+                tui_about.move(s, 1)
+            elif key in ("HOME", "g"):
+                tui_about.move(s, -len(about.LINKS))
+            elif key in ("END", "G"):
+                tui_about.move(s, len(about.LINKS))
+            elif key == "ENTER":
+                actions.append({"type": "open_link", "name": tui_about.selected(s)})
+            return s, actions
+
+        if s["tab"] == "stats":
+            if key in ("LEFT", "h"):
+                tui_stats.step_range(s, -1)
+            elif key in ("RIGHT", "l"):
+                tui_stats.step_range(s, 1)
             return s, actions
 
         if s["tab"] == "runs":
@@ -3556,7 +3749,7 @@ def _fit_hint(text, max_w):
     while len(parts) > 1:
         # 优先去掉中间的 Tab / ? 项以外的说明
         dropped = False
-        for token in ("? 帮助", "? Help", "Tab 任务", "Tab 设置", "Tab Tasks", "Tab Settings"):
+        for token in ("? 帮助", "? Help", "Tab 切换", "Tab Switch"):
             if token in parts:
                 parts.remove(token)
                 cand = " ".join(parts)
@@ -3572,12 +3765,46 @@ def _fit_hint(text, max_w):
     return truncate_width(s1, max_w)
 
 
+def _tab_cells(ox, lang):
+    """顶部各页签的位置：[(名字, 起始列, 结束列, 文字)]，绘制和鼠标点击共用。"""
+    out, x = [], ox
+    for name in TABS:
+        txt = _tr(f"tui.tab.{name}", lang)
+        w = display_width(txt)
+        out.append((name, x, x + w, txt))
+        x += w + 3
+    return out
+
+
+def _switch_tab(state, name, actions):
+    state["tab"] = name
+    if name == "stats":
+        _want_stats(state, actions)
+    elif name == "about" and state.get("about") is None:
+        actions.append({"type": "load_about"})
+
+
+def _procs_due(state, ov):
+    """查进程和端口要起几个外部命令，隔几秒查一次就够。"""
+    now = float(state.get("now") or 0.0)
+    if now - float(ov.get("procs_at") or 0.0) < PROCS_INTERVAL:
+        return False
+    ov["procs_at"] = now
+    return True
+
+
+def _want_stats(state, actions):
+    """隔一会儿重算一次统计；刚算过就先用旧的，来回切页签不会反复算。"""
+    now = float(state.get("now") or 0.0)
+    if state.get("stats") is None or now - float(state.get("stats_at") or 0.0) >= STATS_INTERVAL:
+        state["stats_at"] = now
+        actions.append({"type": "load_stats"})
+
+
 def _render_top_tabs(state, screen, ox, cw, lang):
-    t1 = _tr("tui.tab.runs", lang)
-    t2 = _tr("tui.tab.settings", lang)
-    screen.put(0, ox, t1, "accent_bold" if state["tab"] == "runs" else "dim")
-    x2 = ox + display_width(t1) + 3
-    screen.put(0, x2, t2, "accent_bold" if state["tab"] == "settings" else "dim")
+    cells = _tab_cells(ox, lang)
+    for name, x, _, txt in cells:
+        screen.put(0, x, txt, "accent_bold" if state["tab"] == name else "dim")
     clock_fmt = "%H:%M:%S" if (state["tab"] == "runs" and state.get("overlay") is None) else "%H:%M"
     clock = time.strftime(clock_fmt, time.localtime(state.get("now", time.time())))
     clock_x = ox + cw - display_width(clock)
@@ -3591,7 +3818,7 @@ def _render_top_tabs(state, screen, ox, cw, lang):
         if state.get("filter_text"):
             extras.append(_tr("tui.filter.active", lang, q=state["filter_text"]))
     if extras:
-        ex_x = x2 + display_width(t2) + 4
+        ex_x = cells[-1][2] + 4
         ex_w = max(0, clock_x - ex_x - 2)
         if ex_w >= 6:
             _put_cell(screen, 0, ex_x, ex_w, " · ".join(extras), "dim")
@@ -4571,6 +4798,9 @@ def _render_detail(state, ov, screen, h, w, ox, cw, lang):
     f_dur_w = min(20, max((display_width(_run_dur_text(k, now, lang)) for k in fork_rows), default=4))
     f_tok_w = min(10, max((display_width(_run_tok_text(k, lang)) for k in fork_rows), default=4))
     f_end_w = min(12, max((display_width(_run_end_text(k, now, lang) or "—") for k in fork_rows), default=5))
+    # 名字列按还在跑的分身里最长的名字给，省下的宽度留给「正在做什么」
+    f_name_w = max((display_width(_clean_title(k.get("name") or k.get("batch") or "?"))
+                    for k in fork_rows if k.get("st") in ("running", "queued", "new")), default=8)
 
     for i in range(vh):
         idx = scroll + i
@@ -4617,13 +4847,14 @@ def _render_detail(state, ov, screen, h, w, ox, cw, lang):
             rem_f = max(4, fd_x - 2 - fx_name)
             fname = _clean_title(k.get("name") or k.get("batch") or "?")
             if k.get("st") in ("running", "queued", "new"):
-                nw = min(18, max(8, rem_f // 2))
+                nw = min(18, max(4, f_name_w), max(8, rem_f // 2))
                 _put_cell(screen, y, fx_name, nw, fname, "accent_bold" if is_sel else "normal")
-                st_parts, st_s = _run_short_state_parts(k, all_rs, now, lang)
+                b_spans, sfx_span, tl_span, _ = _run_short_state_spans(
+                    k, all_rs, now, lang, recent_steps=_get_recent_steps(state, k.get("code", "")))
                 sx = fx_name + nw + 2
                 sw = fd_x - 2 - sx
-                if sw > 4 and st_parts[0]:
-                    _put_cell(screen, y, sx, sw, i18n.fit_doing(st_parts, sw), st_s)
+                if sw > 4 and b_spans:
+                    _put_spans(screen, y, sx, sw, _fit_doing_spans(b_spans, sfx_span, tl_span, sw))
             else:
                 _put_cell(screen, y, fx_name, rem_f, fname, "accent_bold" if is_sel else "normal")
 
@@ -4699,6 +4930,7 @@ def _render_doc_view(state, ov, screen, h, w, ox, cw, lang):
         total = len(rows_model)
         scroll = max(0, min(max(0, total - bh), ov.get("scroll", 0)))
         widths = step_table_widths(infos, cw, lang) if infos else None
+        sel_i = _log_sel_index(ov) if ov.get("steps") else -1
         for i in range(bh):
             li = scroll + i
             if li >= total:
@@ -4706,6 +4938,8 @@ def _render_doc_view(state, ov, screen, h, w, ox, cw, lang):
             rkind, payload = rows_model[li]
             y = 2 + i
             if rkind == "step":
+                if li == sel_i and ox >= 2:
+                    screen.put(y, ox - 2, "›", "accent")
                 render_step_row(screen, y, ox, cw, payload, widths)
             elif rkind == "header":
                 _put_cell(screen, y, ox, cw, payload, "bold_dim")
@@ -4898,6 +5132,8 @@ def _render_bottom_hint(state, screen, h, ox, cw, lang, page_cur=1, page_total=1
         hint_key = "tui.hints.detail_list"
     elif ov and ov["type"] == "log":
         hint_key = "tui.hints.log"
+    elif ov and ov["type"] in ("step", "procs"):
+        hint_key = "tui.hints." + ov["type"]
     elif ov and ov["type"] in ("doc", "help"):
         hint_key = "tui.hints.help"
     elif ov and ov["type"] == "setting_select":
@@ -4906,6 +5142,8 @@ def _render_bottom_hint(state, screen, h, ox, cw, lang, page_cur=1, page_total=1
         hint_key = "tui.hints.confirm"
     elif state["tab"] == "runs":
         hint_key = "tui.hints.runs_paged" if page_total > 1 else "tui.hints.runs"
+    elif state["tab"] in ("stats", "about"):
+        hint_key = "tui.hints." + state["tab"]
     else:
         hint_key = "tui.hints.settings"
 
@@ -4962,6 +5200,10 @@ def render(state, screen):
     elif ov and ov["type"] in ("doc", "log", "help"):
         sc, tot, bh = _render_doc_view(st, ov, screen, h, w, ox, cw, lang)
         page_cur, page_total = _page_info(sc, tot, bh)
+    elif ov and ov["type"] in ("step", "procs"):
+        draw = tui_step.render_step if ov["type"] == "step" else tui_step.render_procs
+        sc, tot, bh = draw(st, ov, screen, h, ox, cw, lang)
+        page_cur, page_total = _page_info(sc, tot, bh)
     elif ov and ov["type"] == "setting_select":
         sc, tot, bh = _render_setting_select(st, ov, screen, h, w, ox, cw, lang)
         page_cur, page_total = _page_info(sc, tot, bh)
@@ -4994,6 +5236,10 @@ def render(state, screen):
             _render_runs(st, screen, h, w, ox, cw, lang)
             _, vh = _runs_list_area(h, w, len(st.get("rows") or []), has_sel=bool(_selected_row(st)))
             page_cur, page_total = _page_info(st.get("scroll", 0), len(st.get("rows") or []), vh)
+        elif st["tab"] == "about":
+            tui_about.render(st, screen, h, w, ox, cw, lang)
+        elif st["tab"] == "stats":
+            tui_stats.render(st, screen, h, w, ox, cw, lang)
         else:
             _render_settings(st, screen, h, w, ox, cw, lang)
 
@@ -5089,6 +5335,34 @@ def _load_all_data():
     settings_data = settings.resolve_all(require_repo=False)
     settings_data["boss_last"] = status.read_boss_last(status.HOME)
     return runs_data, settings_data
+
+
+def _compute_stats(state):
+    return stats.compute((state.get("runs_data") or {}).get("runs") or [], runs_dir=status.RUNS)
+
+
+def _run_job(act, state):
+    """要花点时间的活：算统计、查进程和端口。返回一个事件。"""
+    if act["type"] == "load_stats":
+        return {"type": "stats_data", "stats": _compute_stats(state)}
+    if act["type"] == "load_about":
+        return {"type": "about_data", "about": about.info()}
+    prev = (state.get("overlay") or {}).get("procs")
+    return {"type": "procs_data", "code": act["code"], "procs": procs.snapshot(session.load(activity.rec_path(act["code"])), prev)}
+
+
+def _read_step(code, i):
+    """一步的摘要、完整内容，以及它前后有哪些步骤。"""
+    all_steps = activity.steps(code)
+    keys = [str(st.get("i")) for st in all_steps]
+    if str(i) not in keys:
+        return None
+    pos = keys.index(str(i))
+    return {
+        "code": code, "step": all_steps[pos], "keys": keys, "pos": pos,
+        "detail": stepstore.load(status.RUNS, code, i),
+        "root": session.load(activity.rec_path(code)).get("root", ""),
+    }
 
 
 def _read_detail_payload(code, lang):
@@ -5227,6 +5501,25 @@ def execute_actions(state, actions, async_refresh=None):
                 state, more = handle_event(state, {"type": "data", "runs_data": rd, "settings_data": sd, "now": time.time()})
                 if more:
                     state = execute_actions(state, more, async_refresh=async_refresh)
+        elif atype in ("load_stats", "load_procs", "load_about"):
+            if async_refresh is not None:
+                state["jobs"] = [*(state.get("jobs") or []), act]  # 慢活交给主循环的后台线程
+            else:
+                state, _ = handle_event(state, _run_job(act, state))
+        elif atype == "open_link":
+            data = state.get("about") or (about.info() if act["name"] == "issue" else None)
+            url = about.link(act["name"], data)
+            state, _ = handle_event(state, {"type": "link_done", "url": url, "ok": about.open_url(url)})
+        elif atype == "open_step":
+            data = _read_step(act["code"], act["i"])
+            if data:
+                state, more = handle_event(state, {"type": "step_data", "refresh": act.get("refresh"), "replace": act.get("replace"), **data})
+                if more:
+                    state = execute_actions(state, more, async_refresh=async_refresh)
+        elif atype == "open_procs":
+            state, more = handle_event(state, {"type": "procs_open", "code": act["code"]})
+            if more:
+                state = execute_actions(state, more, async_refresh=async_refresh)
         elif atype == "open_detail":
             payload = _read_detail_payload(act["code"], lang)
             payload["refresh_in_place"] = bool(act.get("refresh_in_place"))
@@ -5306,6 +5599,7 @@ def _translate_wch(ch):
             curses.KEY_HOME: "HOME",
             curses.KEY_END: "END",
             curses.KEY_BACKSPACE: "BACKSPACE",
+            curses.KEY_BTAB: "BTAB",
             curses.KEY_DC: "DELETE",
             curses.KEY_ENTER: "ENTER",
             curses.KEY_RESIZE: "RESIZE",
@@ -5333,7 +5627,7 @@ def _parse_esc_seq(seq):
         "[A": "UP", "[B": "DOWN", "[C": "RIGHT", "[D": "LEFT",
         "OA": "UP", "OB": "DOWN", "OC": "RIGHT", "OD": "LEFT",
         "[H": "HOME", "[F": "END", "OH": "HOME", "OF": "END",
-        "[5~": "PGUP", "[6~": "PGDN", "[3~": "DELETE",
+        "[5~": "PGUP", "[6~": "PGDN", "[3~": "DELETE", "[Z": "BTAB",
     }
     return mapping.get(seq)
 
@@ -5404,6 +5698,7 @@ def _curses_main(stdscr, initial_tab="runs", changed_colors=None):
     # 后台刷新线程（读 300 条记录 > 50 ms，绝不阻塞按键响应）
     res_q = queue.Queue()
     in_flight = threading.Event()
+    jobs_busy = set()
 
     def _trigger_refresh():
         if in_flight.is_set():
@@ -5421,9 +5716,30 @@ def _curses_main(stdscr, initial_tab="runs", changed_colors=None):
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _start_job(act):
+        """慢活在后台线程里做（第一次算统计要读一周的步骤文件），绝不能卡住按键；同类的一次只跑一个。"""
+        if act["type"] in jobs_busy:
+            return
+        jobs_busy.add(act["type"])
+        snap = dict(state)
+
+        def _worker():
+            try:
+                res_q.put(("event", _run_job(act, snap), None, 0))
+            except Exception:
+                pass
+            finally:
+                jobs_busy.discard(act["type"])
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    if state["tab"] in ("stats", "about"):
+        _start_job({"type": "load_" + state["tab"]})
     render(state, screen)
 
     while not state["quit"]:
+        for job in state.pop("jobs", None) or ():
+            _start_job(job)
         dirty = False
         while True:
             try:
@@ -5434,6 +5750,9 @@ def _curses_main(stdscr, initial_tab="runs", changed_colors=None):
                 state, more = handle_event(state, {"type": "data", "runs_data": cur_rd, "settings_data": cur_sd, "now": ts})
                 if more:
                     state = execute_actions(state, more, async_refresh=_trigger_refresh)
+                dirty = True
+            elif kind == "event":
+                state, _ = handle_event(state, cur_rd)
                 dirty = True
 
         now = time.time()
@@ -5533,6 +5852,8 @@ def _dumb_main(initial_tab="runs"):
         w, h = max(1, sz.columns), max(1, sz.lines)
         rd, sd = _load_all_data()
         state = new_state(runs_data=rd, settings_data=sd, now=time.time(), width=w, height=h, initial_tab=initial_tab)
+        if initial_tab in ("stats", "about"):
+            state = execute_actions(state, [{"type": "load_" + initial_tab}])
         last_refresh = time.time()
 
         def draw():
@@ -5576,7 +5897,7 @@ def _dumb_main(initial_tab="runs"):
 
 
 def run_tui(initial_tab="runs"):
-    """启动全屏 TUI；initial_tab 支持 'runs' 或 'settings'，退出后自动恢复终端状态与自定义颜色。"""
+    """启动全屏 TUI；initial_tab 是 TABS 里的一个，退出后自动恢复终端状态与自定义颜色。"""
     os.environ.setdefault("ESCDELAY", "25")
     if (os.environ.get("TERM") or "").lower() == "dumb":
         return _dumb_main(initial_tab=initial_tab)

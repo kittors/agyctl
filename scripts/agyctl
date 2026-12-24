@@ -17,6 +17,9 @@
   agyctl config                  显示各项设置的生效值和来源（仓库外只看全机设置）
   agyctl set <项> <值>           写全机设置（支持友好名或变量名）
   agyctl unset <项>              移除全机设置里的某一项
+  agyctl stats                   打开统计页；非终端时打印今天、昨天、近 7 天的数字
+  agyctl star | issue | pr       在浏览器打开项目页、问题表单、贡献说明
+  agyctl version                 显示版本号
   agyctl help | -h | --help      显示用法
 """
 import os
@@ -63,6 +66,7 @@ def _usage_text(lang=None, max_w=None):
         ("agyctl status [id|group]", t("cli.help.cmd_status")),
         ("agyctl list", t("cli.help.cmd_list")),
         ("agyctl log <id> [-f]", t("cli.help.cmd_log")),
+        ("agyctl stats", t("cli.help.cmd_stats")),
     ]
     cmds_manage = [
         ("agyctl tell <id> <msg>", t("cli.help.cmd_tell")),
@@ -85,7 +89,13 @@ def _usage_text(lang=None, max_w=None):
         ("agyctl unset <key>", t("cli.help.cmd_unset")),
         ("agyctl help", t("cli.help.cmd_help")),
     ]
-    all_cmds = cmds_view + cmds_manage + cmds_cfg
+    cmds_project = [
+        ("agyctl star", t("cli.help.cmd_star")),
+        ("agyctl issue", t("cli.help.cmd_issue")),
+        ("agyctl pr", t("cli.help.cmd_pr")),
+        ("agyctl version", t("cli.help.cmd_version")),
+    ]
+    all_cmds = cmds_view + cmds_manage + cmds_cfg + cmds_project
     cmd_w = max(i18n.display_width(c) for c, _ in all_cmds) + 2
     if max_w is not None and cmd_w + 18 > max_w:
         cmd_w = max(12, min(cmd_w, max_w // 2))
@@ -94,6 +104,7 @@ def _usage_text(lang=None, max_w=None):
         ("cli.help.sec_view", cmds_view),
         ("cli.help.sec_manage", cmds_manage),
         ("cli.help.sec_config", cmds_cfg),
+        ("cli.help.sec_project", cmds_project),
     ):
         lines.append(clip(t(title_key)))
         for cmd, desc in rows:
@@ -592,6 +603,41 @@ def _cmd_tui(args):
     return tui.run_tui()
 
 
+def _cmd_stats(args):
+    lang = i18n.resolve_lang()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl stats"), 2)
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        import tui  # noqa: E402
+        return tui.run_tui(initial_tab="stats")
+    import stats  # noqa: E402
+    import tui_stats  # noqa: E402
+    data = stats.compute(status.all_runs(cleanup=False), runs_dir=status.RUNS)
+    for name in stats.RANGES:
+        cells = [f"{label} {val}" + (f"（{note}）" if note and lang == "zh" else (f" ({note})" if note else "")) for label, val, note, _ in tui_stats.kpis(data[name], data["now"], lang)]
+        print(i18n.t(f"stats.range.{name}", lang) + ("：" if lang == "zh" else ": ") + ("，" if lang == "zh" else ", ").join(cells))
+    return 0
+
+
+def _open_link(name, args):
+    import about  # noqa: E402
+    lang = i18n.resolve_lang()
+    if args:
+        return _err(i18n.t("cli.err.usage", lang, usage="agyctl " + name), 2)
+    url = about.link(name, about.info() if name == "issue" else None)
+    if about.open_url(url):
+        print(i18n.t("about.opened", lang, url=about.short_url(url)))
+    else:
+        print(i18n.t("about.no_browser", lang, url=url))
+    return 0
+
+
+def _cmd_version(args):
+    import about  # noqa: E402
+    print("agyctl " + about.version())
+    return 0
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
@@ -616,6 +662,12 @@ def main(argv=None):
         "config": _cmd_config,
         "set": _cmd_set,
         "unset": _cmd_unset,
+        "stats": _cmd_stats,
+        "star": lambda a: _open_link("star", a),
+        "issue": lambda a: _open_link("issue", a),
+        "pr": lambda a: _open_link("pr", a),
+        "version": _cmd_version,
+        "--version": _cmd_version,
     }
     fn = handlers.get(sub)
     if fn is None:

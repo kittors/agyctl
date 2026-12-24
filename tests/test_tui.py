@@ -1390,6 +1390,8 @@ class TuiLogicTest(unittest.TestCase):
         s_live, _ = feed(dict(self.state, selected_code="a62"), {"type": "detail_data", "code": "a62", "meta": {"has_log": True, "latest_step": "正在跑测试"}})
         self.assertEqual(s_live["overlay"]["selected_key"], "view:log")
         s_live, _ = feed(s_live, key_ev("DOWN"))
+        self.assertEqual(s_live["overlay"]["selected_key"], "view:procs")
+        s_live, _ = feed(s_live, key_ev("DOWN"))
         self.assertEqual(s_live["overlay"]["selected_key"], "fork:a63")
         _, tick_acts = feed(s_live, {"type": "tick", "now": self.now + 2})
         self.assertIn({"type": "open_detail", "code": "a62", "refresh_in_place": True}, tick_acts)
@@ -1995,6 +1997,7 @@ class TuiPtyTest(unittest.TestCase):
                         (down, 0.2),
                         (b"\r", WAIT, "给它插话"),
                         (b"\x1b", WAIT, "设置"),
+                        (b"\t", WAIT, "近 7 天"),
                         (b"\t", WAIT, "档位"),
                         (b"q", 0.2),
                     ],
@@ -2010,10 +2013,10 @@ class TuiPtyTest(unittest.TestCase):
                 self.assertEqual(after[0], before[0])
 
     def test_pty_key_right_after_esc_is_not_lost(self):
-        # Esc 和后面的键一起到（机器忙时常见）：先回列表，再切到设置页，后一个键不能被吞掉
+        # Esc 和后面的键一起到（机器忙时常见）：先回列表，再切到统计页，后一个键不能被吞掉
         rc, _, _, _ = self._run_pty_sequence(
             ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "zh"},
-            [(b"\r", WAIT, "Esc 返回"), (b"\x1b\t", WAIT, "档位"), (b"q", 0.2)],
+            [(b"\r", WAIT, "Esc 返回"), (b"\x1b\t", WAIT, "近 7 天"), (b"q", 0.2)],
         )
         self.assertEqual(rc, 0)
         for nxt, put_back in (("\t", "unget_wch"), (tui.curses.KEY_DOWN, "ungetch")):
@@ -2025,7 +2028,7 @@ class TuiPtyTest(unittest.TestCase):
 
     def test_pty_english_and_ctrl_c_and_no_color_and_dumb(self):
         rc_en, out_en, before_en, after_en = self._run_pty_sequence(
-            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", WAIT, "Roles"), (b"\x03", 0.2)]
+            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", WAIT, "Last 7 days"), (b"\t", WAIT, "Roles"), (b"\x03", 0.2)]
         )
         self.assertEqual(rc_en, 0)
         vt = VT(24, 100)
@@ -2084,7 +2087,7 @@ class TuiPtyTest(unittest.TestCase):
             ("report", b"\r"),
             ("back_detail", b"\x1b"),
             ("back_list", b"\x1b"),
-            ("settings", b"\t"),
+            ("settings", b"3"),
         ]
         for rows_n, cols_n in ((24, 80), (30, 120)):
             with self.subTest(size=f"{cols_n}x{rows_n}"):
@@ -2152,7 +2155,7 @@ class TuiPtyTest(unittest.TestCase):
                              mock.patch.object(session, "HOME", self.home), \
                              mock.patch.object(session, "SESS", os.path.join(self.home, "sessions")):
                             if key_bytes is not None:
-                                kmap = {b"a": "a", b"\x1b[C": "RIGHT", b"\r": "ENTER", b"\x1b": "ESC", b"\t": "TAB"}
+                                kmap = {b"a": "a", b"\x1b[C": "RIGHT", b"\r": "ENTER", b"\x1b": "ESC", b"3": "3"}
                                 sim, acts = tui.handle_event(sim, {"type": "key", "key": kmap[key_bytes]})
                                 if acts:
                                     sim = tui.execute_actions(sim, acts)
@@ -2175,7 +2178,10 @@ class TuiPtyTest(unittest.TestCase):
                             f"step {step_name} mismatch at {cols_n}x{rows_n}",
                         )
                     os.write(master, b"q")
-                    pump(0.2)
+                    # 一直读到进程退出：收尾输出没人读，macOS 会让它卡在退出那一步
+                    deadline = time.time() + WAIT
+                    while proc.poll() is None and time.time() < deadline:
+                        pump(0.05)
                     proc.wait(timeout=WAIT)
                 finally:
                     if proc.poll() is None:

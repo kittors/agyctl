@@ -244,7 +244,7 @@ def all_runs(now=None, home=None, cleanup=True):
         r["st"] = st
         r["last"] = num(r.get("end")) or num(r.get("start")) or int(mtime)
         if cleanup and st not in LIVE and now - r["last"] > KEEP:
-            for ext in (".rec", ".steps", ".beat", ".out", ".vars"):
+            for ext in (".rec", ".steps", ".beat", ".out", ".vars", ".todo", ".detail", ".use"):
                 try:
                     os.remove(os.path.join(runs_dir, code + ext))
                 except OSError:

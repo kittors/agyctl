@@ -26,6 +26,7 @@ ALLOWED_ZH_WORDS = {
     "reviewer-model", "reviewer-effort", "review-fast-model", "worker-model", "worker-effort",
     "id", "group", "key", "val", "value", "msg", "message", "path", "list", "status",
     "log", "tell", "stop", "wait", "tui", "config", "set", "unset", "help",
+    "stats", "star", "issue", "pr", "version", "github",
     "y", "n", "f", "h", "sh", "zsh", "py", "md", "go", "ts", "js", "json", "tsv",
     "cpu", "env", "git", "home",
     "claude-model", "claude-effort", "codex-model", "codex-effort", "agy-model", "agy-effort",

@@ -2,6 +2,7 @@
 - 一开始拿到会话 ID 就记进登记，批次的 .json 还没有时先写一份只含会话 ID 的，中途被打断也能续接；
 - 每开始、结束一个工具步骤，记一行到 runs/<编号>.steps，查状态时能看到 agy 正在干啥、上一步结果；
 - 发现调用自带子代理（subagent、swarm、workflow、teamwork）就记下次数；
+- 每一步的命令原文、输出和改动写进 runs/<编号>.detail，给 agyctl 的步骤详情页看（见 stepstore.py）；
 - 最后的结果原样写成批次的 .json，内容和以前 --output-format json 一样，记账照旧。
 用法：python3 -I stream.py <批次.json> <runs 目录> <编号>"""
 import json
@@ -12,6 +13,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cmdparse  # noqa: E402
+import stepstore  # noqa: E402
 
 KEYS = ("CommandLine", "Command", "Path", "AbsolutePath", "TargetFile", "File", "Query", "Pattern", "Url", "Uri")
 SUBAGENT = ("subagent", "swarm", "workflow", "teamwork")
@@ -294,14 +296,20 @@ def _extract_event_text(obj):
     return "", False
 
 
-def _budget(rec):
-    """登记里写的单批用量上限，没有就是不限。"""
+def _rec_value(rec, key):
+    """登记里某个键最后一次写的值，没有就是空串。"""
     try:
         with open(rec, encoding="utf-8", errors="replace") as f:
-            vals = [ln.split("=", 1)[1].strip() for ln in f if ln.startswith("budget=")]
+            vals = [ln.split("=", 1)[1].strip() for ln in f if ln.startswith(key + "=")]
     except OSError:
-        return 0
-    return int(vals[-1]) if vals and vals[-1].isdigit() else 0
+        return ""
+    return vals[-1] if vals else ""
+
+
+def _budget(rec):
+    """登记里写的单批用量上限，没有就是不限。"""
+    val = _rec_value(rec, "budget")
+    return int(val) if val.isdigit() else 0
 
 
 def wrap_up(runs, code, used, budget):
@@ -333,6 +341,7 @@ def main(argv=None):
     marks = write_mark if code.startswith("q") else test_mark  # 问答看有没有写过，干活看测了哪些
     used = {}  # 每一步的用量（不含缓存读），和记账一个口径
     budget = _budget(rec)
+    store = stepstore.Store(runs, code, _rec_value(rec, "root"))
     for raw in iter(sys.stdin.buffer.readline, b""):
         # 心跳：agy 还在吐东西（哪怕只是思考过程）就每 10 秒碰一下 runs/<编号>.beat，等它的脚本据此知道它没卡住
         if time.time() - beat_at >= 10:
@@ -358,6 +367,8 @@ def main(argv=None):
                 su = ev.get("step_update") or {}
                 stype = str(su.get("step_type") or "").lower()
                 tok = (su.get("usage") or {}).get("total_tokens")
+                if tok and su.get("state") == "DONE":
+                    store.used(su["usage"])
                 if budget and isinstance(tok, (int, float)):
                     used[su.get("step_index")] = int(tok)
                     if sum(used.values()) > budget:
@@ -397,10 +408,12 @@ def main(argv=None):
                             desc = "[子代理] " + desc
                         started[idx] = desc
                         append(steps, json.dumps({"i": idx, "t": int(time.time()), "d": desc, **marks(su)}, ensure_ascii=False))
+                        store.started(idx, su)
                     elif desc != started[idx] and started[idx].count(" ") == 0:
                         # 第一次只拿到工具名，参数后到：补上说明
                         started[idx] = desc
                         append(steps, json.dumps({"i": idx, "d": desc, **marks(su)}, ensure_ascii=False))
+                        store.started(idx, su)
                 elif state in ("DONE", "ERROR"):
                     dur = su.get("duration_seconds")
                     info = su.get("tool_info") or {}
@@ -411,12 +424,16 @@ def main(argv=None):
                         done = {"i": idx, "e": int(time.time()), "o": last_line(msg.split("\n")[0]), "x": 1}
                     else:
                         done = {"i": idx, "e": int(time.time()), "o": last_line(info.get("output"))}
+                        exit_code = stepstore.split_exit(info.get("output"))[0]
+                        if exit_code is not None:
+                            done["c"] = exit_code
                     if isinstance(dur, (int, float)):
                         done["s"] = round(dur)
                     if idx not in started:
                         started[idx] = desc
                         done["d"] = desc
                     append(steps, json.dumps(done, ensure_ascii=False))
+                    store.finished(idx, su)
             elif kind in ("assistant", "message", "text"):
                 txt, is_delta = _extract_event_text(ev)
                 if txt:

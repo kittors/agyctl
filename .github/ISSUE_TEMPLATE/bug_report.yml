@@ -1,0 +1,54 @@
+name: Bug report
+description: Something doesn't work the way it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `agyctl issue` opens this form with your version and system already filled in. English or 中文 are both fine.
+
+        Logs can contain private code, paths and project names. Please read what you paste before sending it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you see, and what did you expect instead?
+      placeholder: |
+        The stats page stays empty.
+        I expected yesterday's tasks to show up.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Run `agyctl`
+        2. Press 2
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `agyctl version`
+      placeholder: v0.2.0
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: macOS version, Python version, `agy --version` and your terminal app
+      placeholder: |
+        System: macOS 15.5 (arm64)
+        Python: 3.13.2
+        agy: 1.0.0
+        Terminal: iTerm2 3.5
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or log
+      description: Paste the text as it is. For a task, `agyctl log <id>` prints its steps.
+      render: text

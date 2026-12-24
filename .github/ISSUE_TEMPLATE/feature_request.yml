@@ -1,0 +1,21 @@
+name: Feature request
+description: Something is missing, or gets in your way
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the situation rather than the solution. English or 中文 are both fine.
+      placeholder: When I have ten tasks running, I can't tell which one ...
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: A sketch, a command you'd like to type, or a screenshot from another tool all work.
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you get by today?

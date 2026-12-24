@@ -18,6 +18,7 @@ DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 BARS_FONT_PATH = os.path.join(_REPO_DIR, "assets", "agyctl-bars.ttf")
 BARS_BASE = 0xF5000
 BARS_END = 0xF500E
+BLOCKS = "▁▂▃▄▅▆▇█"
 
 
 def _theme_colors(theme):
@@ -128,6 +129,17 @@ def grid_to_html(grid, theme="dark", title=""):
             extra_cls = " c-bar" if is_bar else ""
             wpx = CELL_W * 2 if is_wide else CELL_W
             left = x * CELL_W
+            if ch in BLOCKS:
+                # 方块字符按格子画成矩形，和真终端一样上下左右都不留缝
+                n = BLOCKS.index(ch) + 1
+                bh = LINE_H * n / 8
+                cells_html.append(f'<i class="cell {cls}" style="left:{left}px;top:{top + LINE_H - bh:g}px;width:{wpx}px;height:{bh:g}px;background:currentColor"></i>')
+                x += 1
+                continue
+            if ch in "━":
+                cells_html.append(f'<i class="cell {cls}" style="left:{left}px;top:{top + LINE_H // 2 - 2}px;width:{wpx}px;height:4px;background:currentColor"></i>')
+                x += 1
+                continue
             esc = html.escape(ch, quote=False)
             cells_html.append(
                 f'<span class="cell {cls}{extra_cls}" style="left:{left}px;top:{top}px;width:{wpx}px">{esc}</span>'
