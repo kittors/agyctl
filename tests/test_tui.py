@@ -2009,6 +2009,20 @@ class TuiPtyTest(unittest.TestCase):
                 self.assertEqual(after[3] & (termios.ECHO | termios.ICANON), before[3] & (termios.ECHO | termios.ICANON))
                 self.assertEqual(after[0], before[0])
 
+    def test_pty_key_right_after_esc_is_not_lost(self):
+        # Esc 和后面的键一起到（机器忙时常见）：先回列表，再切到设置页，后一个键不能被吞掉
+        rc, _, _, _ = self._run_pty_sequence(
+            ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "zh"},
+            [(b"\r", WAIT, "Esc 返回"), (b"\x1b\t", WAIT, "档位"), (b"q", 0.2)],
+        )
+        self.assertEqual(rc, 0)
+        for nxt, put_back in (("\t", "unget_wch"), (tui.curses.KEY_DOWN, "ungetch")):
+            scr = mock.Mock()
+            scr.get_wch.return_value = nxt
+            with self.subTest(key=nxt), mock.patch.object(tui.curses, put_back) as back:
+                self.assertEqual(tui._read_curses_esc_key(scr), "ESC")
+                back.assert_called_once_with(nxt)
+
     def test_pty_english_and_ctrl_c_and_no_color_and_dumb(self):
         rc_en, out_en, before_en, after_en = self._run_pty_sequence(
             ["tui"], {"TERM": "xterm-256color", "AGY_LANG": "en"}, [(b"\t", WAIT, "Roles"), (b"\x03", 0.2)]

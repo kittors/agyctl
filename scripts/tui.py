@@ -5347,6 +5347,11 @@ def _read_curses_esc_key(stdscr):
         except curses.error:
             return "ESC"
         if c1 not in ("[", "O"):
+            # 不是方向键，是紧跟着按的下一个键（机器忙时两个键会一起到），放回去别吞掉
+            if isinstance(c1, int):
+                curses.ungetch(c1)
+            else:
+                curses.unget_wch(c1)
             return "ESC"
         seq = c1
         for _ in range(3):
