@@ -1219,6 +1219,7 @@ import json, os, re, subprocess, sys
 
 sys.path.insert(0, os.environ["AGY_SCRIPTS"])
 import check  # noqa: E402
+import rework  # noqa: E402
 
 runs, state, root, mf, stopped_at, stop_reason, next_cmd, boss_hint = sys.argv[1:9]
 stop_remain = sys.argv[9:]
@@ -1342,6 +1343,12 @@ def summarize(it):
 
 head_word = f"中途停在 {stopped_at}" if stopped_at else f"全部完成（{len(items)} 批）"
 lines = [f"--- 连续派批结论：{head_word} ---"]
+# 只派了一批、后面的是脚本自己接着排的：先给派的那一批一句结论，照批次名找结论的脚本才找得到
+first = items[0]["orig_b"] if items else ""
+if len(items) > 1 and all(x["orig_b"].startswith(first + "-") and rework.derived(state, x["orig_b"]) for x in items[1:]):
+    end = items[-1]
+    word = "返工已达上限" if end.get("left") else summarize(end)["label"]
+    lines.append(f"[{first}] 结果：{word}（剩下的由 {end['orig_b']} 接着做，见下面）")
 
 # 前面通过的每批最多 4 行（各自独立成行，不截断汇报路径）
 for it in items[:-1]:

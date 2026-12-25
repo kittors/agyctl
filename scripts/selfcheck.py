@@ -172,10 +172,21 @@ def cases(brief):
     return out
 
 
+def _before_upgrade(path):
+    """升级前就写好的说明：那时没有这条要求。一批批排着的，不能因为升级停在半路。"""
+    try:
+        st = os.stat(path)
+        # 排着的时候开头可能被补过内容，能看到新建时间就用新建时间
+        return getattr(st, "st_birthtime", st.st_mtime) < os.stat(__file__).st_mtime
+    except OSError:
+        return False
+
+
 def brief_gaps(state, batch):
     """派活前看说明缺什么。返工、续做、切出来的、清理和统一改小毛病的批，要求在别处，不查。"""
-    text = _read(os.path.join(state, batch + ".md"))
-    if not text.strip() or rework.derived(state, batch, text):
+    path = os.path.join(state, batch + ".md")
+    text = _read(path)
+    if not text.strip() or rework.derived(state, batch, text) or _before_upgrade(path):
         return []
     miss = []
     if not cases(text):

@@ -654,6 +654,7 @@ class FlowTest(unittest.TestCase):
         self.assertIn("全部完成（2 批）", r2.stdout)
         self.assertIn("没全过，剩下的带进 last-1-rest（返工 1 轮", r2.stdout)
         self.assertIn("[last-1-rest] 结果：没全过，剩下的记进遗留（返工 1 轮）", r2.stdout)
+        self.assertIn("[last-1] 结果：返工已达上限（剩下的由 last-1-rest 接着做", r2.stdout, "按派的批次名也找得到结论")
         self.assertIn("last-1-rest 清理过还有 1 处没好", r2.stdout)
         left = self._text("leftover.md")
         self.assertIn("## last-1-rest（", left)
@@ -683,6 +684,14 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(self._calls(), [])
         # 不送审的由老板自己看，不拦
         self.assertEqual(self._run_batches("bare", "--no-review").returncode, 0)
+
+    def test_brief_written_before_the_upgrade_still_runs(self):
+        """升级时已经排着的说明没有用例：照常派，不停在半路。"""
+        self._write_brief("old-1", cases=False)
+        os.utime(os.path.join(self.state, "old-1.md"), (1, 1))
+        r = self._run_batches("old-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("结果：通过", r.stdout)
 
     def test_worker_question_is_settled_by_its_own_advice(self):
         """干活的提问：没人在等着回答，回同一个会话让它按自己的建议定，照常送审。"""
