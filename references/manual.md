@@ -217,7 +217,7 @@
   - `fix-rounds` / `AGY_FIX_ROUNDS` / `1`：审核不通过先自动返工几轮，还没好的带进下一批开头先补（0–3，0 不自动返工）
   - `boss-context` / `AGY_BOSS_CONTEXT` / `150000`：老板上下文超过多少 token 时提醒它只看短结论（0 关掉）
   - `worker-context` / `AGY_WORKER_CONTEXT` / `200000`：干活会话自动压缩阈值 token（0 不限，agy 模型上限 500000）
-  - `worker-budget` / `AGY_WORKER_BUDGET` / `3000000`：一批用过多少 token（不含缓存读）就叫它收尾（0 不限）
+  - `worker-budget` / `AGY_WORKER_BUDGET` / `3000000`：一批用过多少 token（不含缓存读）就叫它收尾（0 不限）。另外，压缩了 3 次还没动过一处代码的，会提醒它别再通读、先做第一项
   - `idle` / `AGY_IDLE` / `30`：没动静多少分钟请确认（大于 0，可带小数）
   - `ask-effort` / `AGY_ASK_EFFORT` / `auto`：只读查询 `ask.sh` 的推理强度（`auto` = `high`，或探针支持的强度）
 - **界面：**

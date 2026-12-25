@@ -57,7 +57,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 - **No evidence, not done.** The boss or the planner writes the test cases first. Every case has to point to a test, a number or a screenshot, and anything users touch is run for real. A script checks that the tests really ran and the screenshots exist, and gaps are filled in before the review starts.
 - **Rework that ends.** Reviews only send work back for serious problems, and the worker gets one round to fix them. Whatever is still open goes to the top of the next batch, or into a cleanup batch of its own if there is a lot of it or it's serious, so the task keeps moving. Small flaws are collected in a list, and the ones you could notice are fixed before delivery.
 - **The whole thing is checked before you get it.** Your own words are saved unchanged, and every sentence has to match an item on the checklist before work starts. When the list is done, the worker uses the finished product from start to finish the way you would, and the reviewer holds the evidence against what you said. Anything off is fixed and checked once more. What's still missing, or needs a real device or account to test, is reported as it is.
-- **Mistakes are remembered.** When a review sends work back, it adds a one-line lesson to the project's list. The next batch starts with that list, which holds at most 12 lessons and drops the ones that stop coming up.
+- **Mistakes are remembered.** When a review sends work back, it adds a one-line lesson to the project's list. The next batch starts with that list, which holds at most 16 lessons and drops the ones that stop coming up.
 - **Large work is cut down.** A batch is capped at about 1,200 changed lines. What doesn't fit is queued as the next batch automatically.
 - **No waiting for you.** When the worker has a question, it goes with its own recommendation and says so in the report. Only things like deleting data, changing gates or CI limits, or loosening an allowlist are left for you to approve. The rest carries on, and you're asked once at the end.
 - **Overall progress.** Work that takes several batches starts with a checklist, ticked off as batches pass. Three batches without progress means a change of approach.
@@ -68,7 +68,7 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 
 - **One queue for heavy jobs.** Builds and tests from every task go through a machine-wide queue that checks memory and CPU headroom first.
 - **Detached runs.** Closing the session doesn't stop a task, and a task that goes down with a Claude Code restart or update picks up where it left off. Runs resume after a network drop, and new ones wait until a rate limit resets.
-- **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens, and a batch that passes 3M is told to wrap up.
+- **Careful with tokens.** Reviews get everything up front, with the main source changes attached, so the reviewer doesn't go looking for them. Worker sessions compact at 200K tokens. A worker that has compacted three times without changing anything is told to stop reading and start on the first item, and a batch that passes 3M is told to wrap up.
 
 **Watching**
 

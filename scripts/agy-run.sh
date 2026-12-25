@@ -635,6 +635,7 @@ PY
   note=$warn
   [[ -n $subs ]] && note="${note:+$note；}用了 $subs 次自带子代理（规则不允许）"
   grep -q '^over_budget=' "$RUNS/$run_code.rec" && note="${note:+$note；}用量过了上限 $(sed -n 's/^budget=//p' "$RUNS/$run_code.rec" | tail -1)，已叫它收尾"
+  grep -q '^nudged=' "$RUNS/$run_code.rec" && note="${note:+$note；}光读不动手，提醒过 $(grep -c '^nudged=' "$RUNS/$run_code.rec") 次"
   asked=0
   [[ -s $STATE/$run_batch.ask.md ]] && asked=1
   {

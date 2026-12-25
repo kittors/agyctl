@@ -85,6 +85,39 @@ class StreamAndReportTest(unittest.TestCase):
         self._run_stream([step(1, 9000000), events[-1]])
         self.assertFalse(os.path.exists(inbox))
 
+    def test_reading_without_changing_anything_gets_a_nudge(self):
+        """压缩 3 次还一处没改就留话让它动手，每 3 次提醒一回；动过手、断网前已经提交过的都不提醒。"""
+        repo, state = os.path.join(self.home, "repo"), os.path.join(self.home, "state")
+        for d in (repo, state):
+            os.makedirs(d)
+        helpers.init_repo(repo)
+        inbox = os.path.join(state, "b1.inbox.md")
+        fields = {"kind": "agy", "batch": "b1", "state": state, "pid": str(os.getpid()), "root": repo}
+
+        def compact(times):
+            self._run_stream([{"event": "step_update", "step_update": {"step_type": "checkpoint", "step_index": i, "state": "DONE"}}
+                              for i in range(times)] + [{"event": "result", "result": {"response": "好"}}])
+
+        helpers.write_rec(self.home, "a1", fields)
+        compact(2)
+        self.assertFalse(os.path.exists(inbox), "两次还不算")
+        compact(7)
+        with open(inbox, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count("先动手："), 2)
+        self.assertIn("已经压缩了 3 次，还一处没改", text)
+        with open(os.path.join(self.runs, "a1.rec"), encoding="utf-8") as f:
+            self.assertEqual(f.read().count("nudged="), 2)
+
+        os.remove(inbox)
+        with open(os.path.join(repo, "new.txt"), "w", encoding="utf-8") as f:
+            f.write("改了\n")
+        compact(6)  # 登记里记着开工时的样子，中途重新进来也认得出已经动过
+        self.assertFalse(os.path.exists(inbox))
+        helpers.write_rec(self.home, "a1", {k: v for k, v in fields.items() if k != "root"})
+        compact(3)
+        self.assertFalse(os.path.exists(inbox), "不知道工作目录就不管")
+
     def test_describe_strips_shell_and_records_targets(self):
         sys.path.insert(0, SCRIPTS)
         import stream as _stream  # noqa: E402

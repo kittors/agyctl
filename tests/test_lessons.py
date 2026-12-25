@@ -39,10 +39,18 @@ class LessonsTest(unittest.TestCase):
 
     def test_book_stays_short_and_forgets(self):
         old = [(f"常犯 {i}", 3, "2026-12-20") for i in range(9)] + [("很久没犯", 9, "2026-12-01")]
-        out = lessons.merge(old, [f"新的 {i}" for i in range(6)], "2026-12-25")
+        out = lessons.merge(old, [f"新的 {i}" for i in range(10)], "2026-12-25")
         self.assertEqual(len(out), lessons.MOST)
-        self.assertEqual(len([x for x in out if x[0].startswith("新的")]), 4, "犯得多的占不满，新的也进得来")
+        self.assertEqual(len([x for x in out if x[0].startswith("新的")]), 8, "犯得多的占不满，新的也进得来")
         self.assertNotIn("很久没犯", [x[0] for x in out])
+
+    def test_new_lesson_gets_in_when_the_book_is_full_of_todays(self):
+        today = "2026-12-25"
+        book = [(f"今天犯了两次 {i}", 2, today) for i in range(lessons.MOST)]
+        for text in ("刚记的甲", "刚记的乙"):
+            book = lessons.merge(book, [text], today)
+        self.assertEqual(len(book), lessons.MOST)
+        self.assertLessEqual({"刚记的甲", "刚记的乙"}, {x[0] for x in book})
 
     def test_worktrees_share_one_book_and_hand_edits_stay(self):
         tree = os.path.join(self.home, "tree")

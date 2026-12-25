@@ -3,11 +3,14 @@
 - 每开始、结束一个工具步骤，记一行到 runs/<编号>.steps，查状态时能看到 agy 正在干啥、上一步结果；
 - 发现调用自带子代理（subagent、swarm、workflow、teamwork）就记下次数；
 - 每一步的命令原文、输出和改动写进 runs/<编号>.detail，给 agyctl 的步骤详情页看（见 stepstore.py）；
+- 上下文压缩了几次还没动过一处代码，就留话提醒它先动手（见 nudge）；
 - 最后的结果原样写成批次的 .json，内容和以前 --output-format json 一样，记账照旧。
 用法：python3 -I stream.py <批次.json> <runs 目录> <编号>"""
+import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 
@@ -20,6 +23,7 @@ SUBAGENT = ("subagent", "swarm", "workflow", "teamwork")
 _NON_TEXT_STEPS = ("tool", "thinking", "thought", "reasoning", "system", "user")
 _TODO_DONE_STATES = ("done", "completed", "skipped", "failed")
 _TODO_DOING_STATES = ("in_progress", "doing", "active")
+IDLE_COMPACTS = 3  # 每压缩这么多次看一眼，还一处没改就提醒一次
 
 
 def _map_todo_state(raw_state):
@@ -325,6 +329,33 @@ def wrap_up(runs, code, used, budget):
     )
 
 
+def tree_state(root):
+    """工作目录现在的样子（提交到哪、改了什么）压成一小串，拿来比有没有动过；读不出来是空串。"""
+    out = b""
+    for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD", "--shortstat"]):
+        try:
+            p = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        if p.returncode:
+            return ""
+        out += p.stdout + b"\0"
+    return hashlib.sha1(out).hexdigest()[:12]
+
+
+def nudge(runs, code, times):
+    """压缩好几次还一处没改：前面读的都丢了，再通读还是会丢。留话让它从第一项做起。"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import tell
+    append(os.path.join(runs, code + ".rec"), f"nudged={int(time.time())}")
+    tell.send_message(
+        code,
+        f"先动手：上下文已经压缩了 {times} 次，还一处没改。压缩会丢掉前面读的内容，再通读一遍还是会丢。"
+        "现在只看第一项要改的文件，改完、测过就提交，再看第二项。这一批本来就不用改代码的，不用管这条。",
+        who={}, source="agyctl", home=os.path.dirname(os.path.abspath(runs)),
+    )
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     out_json, runs, code = args[:3]
@@ -341,7 +372,14 @@ def main(argv=None):
     marks = write_mark if code.startswith("q") else test_mark  # 问答看有没有写过，干活看测了哪些
     used = {}  # 每一步的用量（不含缓存读），和记账一个口径
     budget = _budget(rec)
-    store = stepstore.Store(runs, code, _rec_value(rec, "root"))
+    root = _rec_value(rec, "root")
+    # 断网续接会重新进来，开工时的样子以第一次记的为准
+    untouched = _rec_value(rec, "tree")
+    if root and not untouched:
+        untouched = tree_state(root)
+        if untouched:
+            append(rec, "tree=" + untouched)
+    store = stepstore.Store(runs, code, root)
     for raw in iter(sys.stdin.buffer.readline, b""):
         # 心跳：agy 还在吐东西（哪怕只是思考过程）就每 10 秒碰一下 runs/<编号>.beat，等它的脚本据此知道它没卡住
         if time.time() - beat_at >= 10:
@@ -379,6 +417,11 @@ def main(argv=None):
                     if cidx not in compact_steps:
                         compact_steps.add(cidx)
                         append(rec, f"compact={int(time.time())}")
+                        if untouched and len(compact_steps) % IDLE_COMPACTS == 0:
+                            if tree_state(root) == untouched:
+                                nudge(runs, code, len(compact_steps))
+                            else:
+                                untouched = ""  # 动过手了，不用再看
                     continue
                 if stype != "tool":
                     if stype and stype not in _NON_TEXT_STEPS:
