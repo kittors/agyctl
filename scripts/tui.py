@@ -56,6 +56,7 @@ SETTINGS_ROLES = ("boss", "planner", "reviewer", "worker")
 SETTINGS_ROLE_COLS = ("tool", "model", "effort")
 SETTINGS_GROUPS = (
     ("set.group.concurrency", ("mode", "heavy", "workers", "solo-wait", "mem-floor", "cpu-floor")),
+    ("set.group.workmode", ("worker-mode", "hard-model", "normal-model", "easy-model")),
     ("set.group.flow", ("self-check", "fix-rounds", "boss-context", "idle", "review-fast-model", "worker-context", "worker-budget", "ask-effort")),
     ("set.group.ui", ("lang",)),
 )
@@ -2563,6 +2564,8 @@ def _format_setting_value(item, footer, lang, settings_data=None):
         return val
     if alias == "ask-effort":
         return "high" if val.lower() == "auto" else val
+    if alias == "worker-mode":
+        return _tr(f"set.opt.wm_{val.lower()}", lang) if val.lower() in settings.WORKER_MODES else val
     if alias.endswith("-model") or alias.endswith("-effort"):
         if val.lower() == "auto":
             auto_disp = str(item.get("auto_display") or "").strip()
@@ -2658,6 +2661,7 @@ def _build_option_entries(item, options, lang):
             "claude": _tr("set.opt.claude", lang),
         },
         "worker": {"agy": _tr("set.opt.agy", lang)},
+        "worker-mode": {m: _tr(f"set.opt.wm_{m}_hint", lang) for m in settings.WORKER_MODES},
         "fix-rounds": {"0": _tr("set.opt.fix_rounds_0", lang)},
         "boss-context": {"0": _tr("set.opt.boss_ctx_0", lang)},
         "worker-context": {"0": _tr("set.opt.worker_ctx_0", lang)},
@@ -2675,6 +2679,7 @@ def _build_option_entries(item, options, lang):
             "extreme": _tr("mode.extreme", lang),
         },
         "self-check": {"on": _tr("set.opt.switch_on", lang), "off": _tr("set.opt.switch_off", lang)},
+        "worker-mode": {m: _tr(f"set.opt.wm_{m}", lang) for m in settings.WORKER_MODES},
         "heavy": {"auto": _tr("tui.set.auto_plain", lang)},
         "workers": {"auto": _tr("tui.set.auto_plain", lang)},
         "boss": {"auto": _tr("set.tool.auto", lang)},
@@ -5446,6 +5451,11 @@ def _probe_options_for_item(item, lang="en"):
         return ["auto", *(str(i) for i in range(settings.WORKERS_RANGE[0], settings.WORKERS_RANGE[1] + 1))], ""
     if chk == "mode":
         return list(settings.MODE_VALUES), ""
+    if chk == "worker_mode":
+        return list(settings.WORKER_MODES), ""
+    if chk == "tier_model":
+        opts, reason = settings.probe_agy_models()
+        return ["auto", *(opts or [])], ("" if opts else _tr("set.probe_fallback", lang, reason=reason))
     if chk == "cap":
         return ["auto", *(str(i) for i in range(settings.HEAVY_RANGE[0], settings.HEAVY_RANGE[1] + 1))], ""
     if chk == "boss":

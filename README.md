@@ -229,7 +229,7 @@ Your version, and shortcuts to star the project, report a problem, suggest a fea
 | Boss | The session you're in | Sets goals, writes briefs, reads verdicts, pushes and releases |
 | Planner | `agy`<br/>`gemini-4-carbon-high` | Plans hard problems and writes the briefs, only when needed |
 | Reviewer | `agy`<br/>`gemini-4-carbon-high` | Checks the diff, test results and screenshots against the criteria |
-| Worker | `agy`<br/>`gemini-helium-xhigh` | Writes code, runs tests, takes screenshots and commits |
+| Worker | `agy`<br/>`gemini-4-neon` or `gemini-helium`, by difficulty | Writes code, runs tests, takes screenshots and commits |
 
 The planner and reviewer can also run on `codex` or `claude`, or be handled by the boss. The worker always runs on `agy`.
 
@@ -324,11 +324,25 @@ These are the ones you're most likely to change:
 | `planner`, `reviewer` | `agy` | The tool for that role: `boss`, `agy`, `codex` or `claude` |
 | `planner-model`, `reviewer-model`, `worker-model` | `auto` | The model for that role |
 | `planner-effort`, `reviewer-effort`, `worker-effort` | `auto` | The reasoning effort for that role |
+| `worker-mode` | `smart` | How the worker's model is picked: `smart` goes by each batch's difficulty, `helium` or `neon` uses only that one, `single` uses `worker-model` |
+| `hard-model`, `normal-model`, `easy-model` | `auto` | The model for each tier in `smart` mode: Neon xhigh, Neon high and Helium high by default |
 | `mode` | `balanced` | How much of the machine tasks may use: `gentle`, `balanced` or `extreme` |
 | `self-check` | `on` | The worker goes over its own work once before review; `off` skips this |
 | `fix-rounds` | `1` | Rework rounds before what's left moves to the next batch; `0` turns automatic rework off |
 | `worker-budget` | `3000000` | Tokens a batch may use before it is told to wrap up; `0` means no limit |
 | `lang` | `auto` | Interface language: `en`, `zh` or the system language |
+
+### Which model does the work
+
+The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. For the same tokens, Neon used about 2.4 times the quota of Helium when we measured it.
+
+```bash
+agyctl set worker-mode helium
+agyctl set worker-mode neon
+agyctl set easy-model gemini-4-neon-medium
+```
+
+To change the model for a single batch, add a line such as `Worker model: neon xhigh` at the top of its brief. Changes apply from the next batch. `agyctl stats` shows how often each model passes its first review.
 
 <details>
 <summary>The other settings</summary>

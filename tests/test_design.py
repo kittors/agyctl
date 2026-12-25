@@ -254,23 +254,26 @@ class DesignAlignmentTest(unittest.TestCase):
             "AGY_MODE": "extreme",
             "AGY_HEAVY_MAX": "5",
             "AGY_MAX_WORKERS": "8",
+            "AGY_WORKER_MODE": "helium",
             "AGY_LANG": "zh",
         }, home=tmp_home)
         sd = settings.resolve_all(env={}, home=tmp_home, cwd=tmp_home)
         sd["boss_last"] = status.read_boss_last(tmp_home)
-        # 全部 26 项都在时，渲染无越界且全部显示
+        # 所有项都在、窗口够高时，渲染无越界且全部显示
         st_full = tui.new_state(
             runs_data={"runs": [], "groups": [], "sessions": {}, "footer": {}},
             settings_data=sd,
             now=_at("15:30:00"),
             width=120,
-            height=32,
+            height=40,
             lang="zh",
             initial_tab="settings",
         )
-        g_full = tui.StyledGrid(32, 120)
+        g_full = tui.StyledGrid(40, 120)
         tui.render(st_full, g_full)
         full_txt = g_full.text()
+        self.assertIn("只用 Helium", full_txt)
+        self.assertIn("gemini-4-neon-xhigh", full_txt)
         self.assertIn("快审模型", full_txt)
         self.assertIn("gemini-helium-high", full_txt)
         self.assertIn("干活上下文封顶", full_txt)
@@ -278,8 +281,9 @@ class DesignAlignmentTest(unittest.TestCase):
         self.assertIn("单批用量上限", full_txt)
         self.assertIn("到 300 万 token 收尾", full_txt)
         self.assertIn("查询推理强度", full_txt)
-        # 过滤掉新增 5 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
-        new_aliases = {"review-fast-model", "worker-context", "worker-budget", "ask-effort", "self-check"}
+        # 过滤掉新增 9 项后仍与 22 项角色稿 settings.txt（120x28）逐格 0 diff
+        new_aliases = {"review-fast-model", "worker-context", "worker-budget", "ask-effort", "self-check",
+                       "worker-mode", "hard-model", "normal-model", "easy-model"}
         sd_22 = dict(sd)
         sd_22["items"] = [it for it in sd["items"] if it.get("alias") not in new_aliases]
         st_set = tui.new_state(

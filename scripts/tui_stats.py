@@ -171,8 +171,8 @@ def _day_short(ts, lang):
     return f"{wd} {lt.tm_mday}"
 
 
-def _draw_rank(screen, y, x, w, title, rows, total, n, lang):
-    """排行：名字、占比条、百分比、用量。"""
+def _draw_rank(screen, y, x, w, title, rows, total, n, lang, first=None):
+    """排行：名字、占比条、百分比、用量。first 是每个模型的 [一次过审, 审过] 批数，放得下才显示。"""
     T._put_cell(screen, y, x, w, title, "bold_dim")
     if not rows:
         T._put_cell(screen, y + 1, x, w, _t("stats.none", lang), "dim")
@@ -180,15 +180,22 @@ def _draw_rank(screen, y, x, w, title, rows, total, n, lang):
     tok_w, pct_w = 9, 5
     name_w = max(10, min(26, w - tok_w - pct_w - 12, max(T.display_width(_short_name(k, 26)) for k, _ in rows[:n])))
     bar_w = max(0, w - name_w - tok_w - pct_w - 2)
+    first_w = T.display_width(_t("stats.kpi.first", lang)) + 1
+    first_w = first_w if first and bar_w >= first_w + 4 else 0
+    if first_w:
+        bar_w -= first_w
+        T._put_cell(screen, y, x + name_w + 2 + bar_w, first_w, _t("stats.kpi.first", lang), "dim", "right")
     peak = rows[0][1]
     for i, (name, val) in enumerate(rows[:n]):
         yy = y + 1 + i
         T._put_cell(screen, yy, x, name_w, _short_name(name, name_w), "normal")
-        if bar_w >= 6:
+        if bar_w >= (4 if first_w else 6):
             k = max(1, int(round(bar_w * val / peak)))
             screen.put(yy, x + name_w + 2, "━" * k, "bar_conc")
             if k < bar_w:
                 screen.put(yy, x + name_w + 2 + k, "━" * (bar_w - k), "line")
+        if first_w:
+            T._put_cell(screen, yy, x + name_w + 2 + bar_w, first_w, "/".join(map(str, first.get(name) or "—")), "dim", "right")
         T._put_cell(screen, yy, x + w - tok_w - pct_w, pct_w, _pct_text(val, total), "dim", "right")
         T._put_cell(screen, yy, x + w - tok_w, tok_w, i18n.tokens_fmt(val, lang), "normal", "right")
 
@@ -328,7 +335,7 @@ def render(state, screen, h, w, ox, cw, lang):
     _draw_chart(screen, y + 1, ox, cw, L["chart_h"], S, now, lang)
     if L["rank"] is not None:
         half = (cw - 4) // 2
-        _draw_rank(screen, L["rank"], ox, half, _t("stats.rank.models", lang), S["models"], S["tokens"], L["rank_n"], lang)
+        _draw_rank(screen, L["rank"], ox, half, _t("stats.rank.models", lang), S["models"], S["tokens"], L["rank_n"], lang, S["first"])
         _draw_rank(screen, L["rank"], ox + cw - half, half, _t("stats.rank.projects", lang), S["projects"], S["tokens"], L["rank_n"], lang)
     if L["time"] is not None:
         _draw_time(screen, L["time"], ox, cw, S, lang)

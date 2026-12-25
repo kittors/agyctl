@@ -24,6 +24,8 @@ ALLOWED_ZH_WORDS = {
     "boss", "reviewer", "worker", "fix-rounds", "boss-context", "worker-context", "worker-budget", "self-check", "on", "off", "prio", "normal", "ask", "ask-effort",
     "boss-model", "boss-effort", "planner-model", "planner-effort",
     "reviewer-model", "reviewer-effort", "review-fast-model", "worker-model", "worker-effort",
+    "worker-mode", "agy_worker_mode", "hard-model", "agy_hard_model", "normal-model", "agy_normal_model", "easy-model", "agy_easy_model",
+    "smart", "single", "helium", "neon",
     "id", "group", "key", "val", "value", "msg", "message", "path", "list", "status",
     "log", "tell", "stop", "wait", "tui", "config", "set", "unset", "help",
     "stats", "star", "issue", "pr", "version", "github",

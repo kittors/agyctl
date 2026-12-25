@@ -18,6 +18,14 @@
 set -u
 SKILL=${0:A:h:h}
 source "$SKILL/scripts/lib.zsh"
+# 定这一批用什么模型和强度（见 tier.py），设好 MODEL、EFFORT、TIER。$2 是返工的走法，首批不传
+pick_model() {
+  local out parent=()
+  [[ ${AGY_ROLE:-lead} == worker && -n ${AGY_PARENT:-} ]] && parent=(--parent "$RUNS/$AGY_PARENT.rec")
+  out=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/tier.py" pick "$STATE" "$1" --root "$ROOT" --step "${2:-}" "${parent[@]}") || return 1
+  local lines=("${(@f)out}")
+  MODEL=${lines[1]:-} EFFORT=${lines[2]:-} TIER=${lines[3]:-}
+}
 if [[ -n ${AGY_INNER:-} ]]; then
   # 脱离出去单独运行的后一半（见下面「负责人」）：变量由前一半准备好
   adopt "$AGY_INNER"; rm -f "$AGY_INNER"; unset AGY_INNER
@@ -114,17 +122,23 @@ B=${BATCHES[1]}
 REMAIN_INIT=("${BATCHES[@]:1}")
 BRIEF=$STATE/$B.md
 
-worker_json=$(python3 -I "$SKILL/scripts/settings.py" role worker --json --state "$STATE" --root "$ROOT") || {
-  print -r -- "解析干活角色设置失败"; exit 2
-}
-worker_lines=("${(@f)$(python3 -I -c '
-import json, sys
-d = json.loads(sys.argv[1])
-print(d.get("model", ""))
-print(d.get("effort", ""))
-' "$worker_json")}")
-MODEL=${worker_lines[1]:-}
-EFFORT=${worker_lines[2]:-}
+MODEL="" EFFORT="" TIER=""
+pick_model "$B" || { print -r -- "解析干活角色设置失败"; exit 2 }
+_m=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/tier.py" check "$STATE" "${BATCHES[@]}")
+[[ -n $_m ]] && { print -r -- "$_m"; exit 2 }
+# 模型或强度一变，旧会话的缓存全部作废，等于把整个上下文重付一遍，比新开会话贵。
+# 接着做同一批、回答提问、点名某个会话的，照会话原来的模型做；派新的一批就新开会话。
+if [[ -n $RESUME && -s $STATE/.conv-$RESUME ]]; then
+  _m=$(<"$STATE/.conv-$RESUME")
+  if [[ $_m != "$MODEL $EFFORT" ]]; then
+    if (( HAS_ANSWER )) || [[ $RESUME_ARG == $RESUME || $B == $RESUME_ARG-* ]]; then
+      MODEL=${_m%% *} EFFORT=${_m#* }
+    else
+      print -r -- "这一批用 $MODEL，和 $RESUME_ARG 的会话（$_m）不一样，新开会话做"
+      RESUME=""
+    fi
+  fi
+fi
 
 reviewer_json=$(python3 -I "$SKILL/scripts/settings.py" role reviewer --json --state "$STATE" --root "$ROOT") || {
   print -r -- "解析审核角色设置失败"; exit 2
@@ -204,7 +218,7 @@ unset AGY_NEW_CODE
 PROJ=${$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null):h:t}
 if [[ -z $PROJ ]]; then PROJ=${ROOT:t}; elif [[ $PROJ != ${ROOT:t} ]]; then PROJ=$PROJ/${ROOT:t}; fi
 for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" "parent=${AGY_PARENT:-}" \
-  "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "resume=$RESUME" \
+  "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "resume=$RESUME" \
   "title=$TITLE" "base=$BASE_REV"; do
   print -r -- "$kv" >> "$RUNS/$CODE.rec"
 done
@@ -220,7 +234,7 @@ print -r -- "agy 编号 $CODE（组 $GLABEL$VW）"
 if [[ $ROLE == worker ]]; then
   rec pid $$
 else
-  hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
+  hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIER TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
     CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT WORKER_BUDGET SELF_CHECK TITLE BASE_REV CLIENT BY VIA HOST PROJ
 fi
 fi
@@ -345,15 +359,7 @@ print(json.dumps(best))
 PY
 }
 
-# 续接时模型或推理强度和会话开头不一样，缓存就对不上
 warn=""
-if [[ -n $RESUME && -f $STATE/.conv-$RESUME ]]; then
-  first=$(<"$STATE/.conv-$RESUME")
-  if [[ $first != "$MODEL $EFFORT" ]]; then
-    warn="续接时模型或推理强度和开头（$first）不一样，缓存会失效"
-    print -r -- "注意：$warn"
-  fi
-fi
 
 # 限流退避期先等（在拿目录锁之前，避免占着目录挡住别人）
 while true; do
@@ -651,7 +657,7 @@ PY
   (( rc == 0 )) && take_cuts
   (( rc == 0 && asked )) && [[ $ROLE != worker ]] && note_ask
   if (( ! IS_MULTI )); then
-    print -r -- "agy $run_batch（$run_code）exit=$rc 会话=$conv${run_resume:+（续接）} 本次 token=$total（$detail）${note:+ 注意：$note}"
+    print -r -- "agy $run_batch（$run_code）exit=$rc 会话=$conv${run_resume:+（续接）} 模型=$MODEL${TIER:+（${${${${TIER/hard/难}/normal/普通}/easy/简单}/named/点名}）} 本次 token=$total（$detail）${note:+ 注意：$note}"
     print -r -- "汇报：$STATE/$run_batch.out.md"
     local ws=(${(f)"$(grep -lx "parent=$run_code" "$RUNS"/*.rec 2>/dev/null)"})
     if (( ${#ws} )); then
@@ -728,6 +734,9 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
       FINAL_EXIT=1
       break
     fi
+    _m="$MODEL $EFFORT"
+    pick_model "$ORIG_B"
+    [[ $_m == "$MODEL $EFFORT" ]] || CUR_CONV=""  # 换了模型就新开会话
     BASE_REV=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
     TITLE=$(read_batch_title "$BRIEF")
     NEXT_B_CODE=$(new_code a)
@@ -736,7 +745,7 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
     print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
     for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
       "batch=$ORIG_B" "title=$TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
-      "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "resume=$CUR_CONV" "conv=$CUR_CONV" \
+      "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "resume=$CUR_CONV" "conv=$CUR_CONV" \
       "base=$BASE_REV" "pid=$$" "out=$OUT_FILE"; do
       print -r -- "$kv" >> "$RUNS/$NEXT_B_CODE.rec"
     done
@@ -916,6 +925,9 @@ PY
     NEXT_BRIEF="$STATE/$NEXT_B.md"
     NEXT_CONV=$CUR_CONV
     [[ $NEXT_CONV == "?" ]] && NEXT_CONV=""
+    _m="$MODEL $EFFORT"
+    pick_model "$ORIG_B" "$REWORK_STEP"
+    [[ $_m == "$MODEL $EFFORT" ]] || NEXT_CONV=""  # 升了一档就新开会话，返工说明里材料是全的
     FIX_TITLE=${TITLE:-$ORIG_B}
     PLAN_FILE=()
     if [[ $REWORK_STEP == replan ]]; then
@@ -952,7 +964,7 @@ PY
     (( ${#REMAIN_BATCHES[@]} > 0 )) && print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
     for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
       "batch=$NEXT_B" "title=$FIX_TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
-      "start=$now_fix" "run=$now_fix" "model=$MODEL" "effort=$EFFORT" "base=$BASE_REV" \
+      "start=$now_fix" "run=$now_fix" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "base=$BASE_REV" \
       "fix_of=$ORIG_CODE" "fix_round=$round" "resume=$NEXT_CONV" "conv=$NEXT_CONV" \
       "pid=$$" "out=$OUT_FILE"; do
       print -r -- "$kv" >> "$RUNS/$NEXT_CODE.rec"

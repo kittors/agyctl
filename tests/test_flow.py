@@ -31,7 +31,8 @@ if "--help" in args or "-h" in args:
     sys.exit(0)
 if args and args[0] == "models":
     print("gemini-4-carbon-high\\tGemini 4 Carbon (High)")
-    print("gemini-helium-xhigh\\tGemini Helium (XHigh)")
+    for m in ("gemini-helium-high", "gemini-helium-xhigh", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"):
+        print(m + "\\t" + m)
     sys.exit(0)
 
 prompt = args[args.index("-p") + 1] if "-p" in args and args.index("-p") + 1 < len(args) else ""
@@ -500,6 +501,45 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(len(work_calls), 2)
         self.assertIn("--conversation", work_calls[1]["argv"])
         self.assertEqual(work_calls[1]["argv"][work_calls[1]["argv"].index("--conversation") + 1], "conv-work-001")
+
+    def _models(self):
+        """每次干活用的 (模型, 是否接着旧会话)。"""
+        return [(c["argv"][c["argv"].index("--model") + 1], "--conversation" in c["argv"])
+                for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]
+
+    def test_each_batch_uses_the_model_its_difficulty_asks_for(self):
+        """连续派批：模型没变接着同一会话，变了就新开；点名的照点名的；登记里记着是哪一档。"""
+        for name, head in (("t-1", "难度：难"), ("t-2", "难度：难"), ("t-3", "难度：简单"), ("t-4", ""), ("t-5", "干活模型：neon medium")):
+            self._write_brief(name, f"# {name}\n{head}\n\n## 本批任务：测试功能\n\n完成小改动并提交。\n")
+        r = self._run_batches("t-1", "t-2", "t-3", "t-4", "t-5", FAKE_WORK_COMMIT="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._models(), [
+            ("gemini-4-neon-xhigh", False), ("gemini-4-neon-xhigh", True), ("gemini-helium-high", False),
+            ("gemini-4-neon-high", False), ("gemini-4-neon-medium", False)])
+        recs = [session.load(os.path.join(self.home, "runs", f)) for f in os.listdir(os.path.join(self.home, "runs")) if f.endswith(".rec")]
+        self.assertEqual({d["batch"]: d["tier"] for d in recs if d.get("kind") == "agy"},
+                         {"t-1": "hard", "t-2": "hard", "t-3": "easy", "t-4": "normal", "t-5": "named"})
+
+    def test_easy_batch_sent_back_is_redone_by_a_stronger_model(self):
+        self._write_brief("e-1", "# e-1\n难度：简单\n\n## 本批任务：测试功能\n\n改一处文案。\n")
+        r = self._run_batches("e-1", FAKE_WORK_COMMIT="1", FAKE_REVIEW_MODE="rework_once")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._models(), [("gemini-helium-high", False), ("gemini-4-neon-high", False)])
+
+    def test_single_mode_uses_one_model_for_everything(self):
+        for name, head in (("s-1", "难度：难"), ("s-2", "难度：简单")):
+            self._write_brief(name, f"# {name}\n{head}\n\n## 本批任务：测试功能\n\n完成小改动并提交。\n")
+        r = self._run_batches("s-1", "s-2", FAKE_WORK_COMMIT="1", AGY_WORKER_MODE="helium")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._models(), [("gemini-helium-xhigh", False), ("gemini-helium-xhigh", True)])
+
+    def test_unknown_named_model_is_refused_before_anything_runs(self):
+        self._write_brief("u-1", "# u-1\n干活模型：neon ultra-9\n\n## 本批任务：测试功能\n\n小改动。\n")
+        self._write_brief("u-2", "# u-2\n干活模型：gemini-9-argon-high\n\n## 本批任务：测试功能\n\n小改动。\n")
+        r = self._run_batches("u-2")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("gemini-9-argon-high", r.stdout)
+        self.assertEqual(self._models() if os.path.exists(self.agy_rec) else [], [])
 
     def test_self_check_runs_once_before_review(self):
         self._write_brief("b-sc", "## 本批任务：测试功能\n\n`pkg/foo_test.go` 要过。\n")

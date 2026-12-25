@@ -194,7 +194,7 @@ def _blank(name, lo, hi, edges):
         "tokens": 0, "prev_tokens": None, "tasks": 0, "live": 0, "fixes": 0,
         "first_total": 0, "first_pass": 0, "work_sec": 0, "peak": 0,
         "cost": 0.0, "reviews": 0, "review_tokens": 0,
-        "models": {}, "projects": {}, "commands": {}, "time": dict.fromkeys(TIME_KINDS, 0),
+        "models": {}, "first": {}, "projects": {}, "commands": {}, "time": dict.fromkeys(TIME_KINDS, 0),
         "spans": [],
     }
 
@@ -303,6 +303,9 @@ def _add(S, r, kind, live, asked, beg, end, pts, facts, now):
         if ended_here and not r.get("fix_of") and r.get("review_verdict") in ("pass", "rework", "rework_limit"):
             S["first_total"] += 1
             S["first_pass"] += r["review_verdict"] == "pass"
+            one = S["first"].setdefault(r.get("model") or "", [0, 0])
+            one[0] += r["review_verdict"] == "pass"
+            one[1] += 1
 
     a, b = max(lo, beg), min(hi, end)
     S["time"]["wait"] += max(0, min(hi, beg) - max(lo, asked))

@@ -226,7 +226,7 @@ python3 -I docs/demo.py zh
 | 老板 | 你正在用的会话 | 定目标、写说明、看结论、推送和发版 |
 | 编排 | `agy`<br/>`gemini-4-carbon-high` | 给难题出方案并写好任务说明，需要时才用 |
 | 审核 | `agy`<br/>`gemini-4-carbon-high` | 拿改动、测试结果和截图对照验收标准 |
-| 干活 | `agy`<br/>`gemini-helium-xhigh` | 写代码、跑测试、截图、提交 |
+| 干活 | `agy`<br/>按难度选 `gemini-4-neon` 或 `gemini-helium` | 写代码、跑测试、截图、提交 |
 
 编排和审核也可以换成 `codex` 或 `claude`，或者由老板自己来；干活固定用 `agy`。
 
@@ -307,11 +307,25 @@ agyctl unset reviewer
 | `planner`、`reviewer` | `agy` | 这个角色用的工具：`boss`、`agy`、`codex` 或 `claude` |
 | `planner-model`、`reviewer-model`、`worker-model` | `auto` | 这个角色用的模型 |
 | `planner-effort`、`reviewer-effort`、`worker-effort` | `auto` | 这个角色的推理强度 |
+| `worker-mode` | `smart` | 干活怎么选模型：`smart` 按每批的难度选，`helium`、`neon` 只用这一个，`single` 用 `worker-model` 指定的 |
+| `hard-model`、`normal-model`、`easy-model` | `auto` | `smart` 时三档各用哪个：默认 neon xhigh、neon high、helium high |
 | `mode` | `balanced` | 任务最多占用多少机器资源：`gentle`、`balanced` 或 `extreme` |
 | `self-check` | `on` | 干活的送审前自查一遍；`off` 不查 |
 | `fix-rounds` | `1` | 自动返工几轮，还没好的带进下一批；`0` 表示不自动返工 |
 | `worker-budget` | `3000000` | 一批用过多少 token 就叫它收尾；`0` 表示不限 |
 | `lang` | `auto` | 界面语言：`en`、`zh`，或跟随系统 |
+
+### 干活用哪个模型
+
+老板写说明时给每批定一个难度，脚本按难度选模型和推理强度。难的和普通的用更强的 Neon，简单的（改文案、写文档、改名）用更省的 Helium。简单的被退回，返工时自动换成 Neon。实测同样的 token，Neon 扣的额度大约是 Helium 的 2.4 倍。
+
+```bash
+agyctl set worker-mode helium
+agyctl set worker-mode neon
+agyctl set easy-model gemini-4-neon-medium
+```
+
+只想给某一批换模型，在它的说明开头加一行 `干活模型：neon xhigh`。改完从下一批开始生效。`agyctl stats` 能看到每个模型的一次过审率。
 
 <details>
 <summary>其余设置</summary>

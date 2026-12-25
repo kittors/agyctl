@@ -179,13 +179,13 @@ class SettingsUnitTest(unittest.TestCase):
             self.assertIn("Could not verify", res["warning"])
 
     def test_four_level_priority(self):
-        # 默认：worker-model 原始值为 auto，实际解析为 gemini-helium-xhigh；planner/reviewer 为 gemini-4-carbon-high
+        # 默认：worker-model 原始值为 auto，智能协同下显示普通那一档 gemini-4-neon-high；planner/reviewer 为 gemini-4-carbon-high
         r0 = settings.resolve_all(env={}, home=self.home, cwd=self.repo, require_repo=True)
         self.assertTrue(r0["ok"])
         by_key = {x["key"]: x for x in r0["items"]}
         self.assertEqual((by_key["AGY_WORKER_MODEL"]["value"], by_key["AGY_WORKER_MODEL"]["source"]), ("auto", "default"))
-        self.assertEqual(by_key["AGY_WORKER_MODEL"]["effective"], "gemini-helium-xhigh")
-        self.assertEqual(by_key["AGY_WORKER_EFFORT"]["effective"], "xhigh")
+        self.assertEqual(by_key["AGY_WORKER_MODEL"]["effective"], "gemini-4-neon-high")
+        self.assertEqual(by_key["AGY_WORKER_EFFORT"]["effective"], "high")
         self.assertEqual(by_key["AGY_PLANNER_MODEL"]["effective"], "gemini-4-carbon-high")
         self.assertEqual(by_key["AGY_PLANNER_EFFORT"]["effective"], "high")
         self.assertEqual(by_key["AGY_REVIEWER_MODEL"]["effective"], "gemini-4-carbon-high")
@@ -196,7 +196,7 @@ class SettingsUnitTest(unittest.TestCase):
         self.assertIn("solo-wait", {x["alias"] for x in r0["items"]})
         self.assertIn("mem-floor", {x["alias"] for x in r0["items"]})
         self.assertIn("cpu-floor", {x["alias"] for x in r0["items"]})
-        self.assertEqual(len(r0["items"]), 27)
+        self.assertEqual(len(r0["items"]), 31)
         import gate
         g_home = helpers.make_temp_dir("agy-gate-prio-")
         self.addCleanup(helpers.rmtree_safe, g_home)

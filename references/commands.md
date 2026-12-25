@@ -17,7 +17,7 @@
 | 优先级 | `agyctl prio <编号> high\|normal` | 切换任务优先级，分身跟着负责人 |
 | 打开老板 | `agyctl boss` | 按 `boss` 设置在当前目录打开 `claude`/`codex`/`agy`；设 `auto` 时说明跟随当前会话 |
 | 查代码/日志 | `<skill>/scripts/ask.sh '<问题>' [...]` / `-f <文件>` / `--resume <编号> '<追问>'` | 只读查询，不占目录锁，同时最多 3 个；强度默认 `high`（`ask-effort`），打印不超过 15 行短结论并存全文到 `<状态目录>/ask/<编号>.md` |
-| 配置与界面 | `agyctl config` / `agyctl set [<项> <值>]` / `agyctl unset <项>` / `agyctl` | 查看或修改 27 项设置；不带参数打开全屏 TUI |
+| 配置与界面 | `agyctl config` / `agyctl set [<项> <值>]` / `agyctl unset <项>` / `agyctl` | 查看或修改 31 项设置；不带参数打开全屏 TUI |
 | 统计 | `agyctl stats` | 近 7 天的 token、任务数、时长、费用；全屏界面按 `2` 看图表 |
 | 项目主页 | `agyctl star` / `agyctl issue` / `agyctl pr` / `agyctl version` | 点星 / 报问题 / 提 PR / 看版本 |
 | 手册 | 读 `<skill>/references/manual.md` | `/agy help` 或用户问用法时原样发送 |
@@ -51,7 +51,8 @@
   - `planner` / `AGY_PLANNER` / `agy`（`boss|agy|codex|claude`）；`planner-model`、`planner-effort` / `auto`
   - `reviewer` / `AGY_REVIEWER` / `agy`（`boss|agy|codex|claude`）；`reviewer-model`、`reviewer-effort` / `auto`；`review-fast-model` / `AGY_REVIEW_FAST_MODEL` / `auto`（agy 下同干活系列 `high`，其他工具沿用审核的模型和强度）
   - `worker` / `AGY_WORKER` / `agy`（`agy`）；`worker-model`、`worker-effort` / `auto`
-  - 模型 `auto`：agy 的 planner/reviewer 用 `gemini-4-carbon-high`，worker 用 `gemini-helium-xhigh`；claude/codex 不传模型参数。强度 `auto`：agy 跟模型后缀，claude 用 `xhigh`，codex 不传。换工具时，该角色的模型和强度自动回 `auto`。
+  - `worker-mode` / `AGY_WORKER_MODE` / `smart`（`smart|helium|neon|single`）；`hard-model`、`normal-model`、`easy-model`（`AGY_HARD_MODEL` 等）/ `auto`，值写成 `neon xhigh` 或 `gemini-4-neon-xhigh` 都行。`smart` 按说明里的「难度」选，没写按普通；返工时简单升普通，换做法和 `-rest` 清理用难的那档；切出来的批跟原批，分身没写难度就跟负责人。`helium`、`neon` 全用这一个，强度跟 `worker-effort`（`auto` 时 helium 是 `xhigh`，neon 是 `high`）。`single` 全用 `worker-model`；没选过模式、但设过 `worker-model` 的也算 `single`。说明开头写「干活模型：neon xhigh」的，哪种模式都照它
+  - 模型 `auto`：agy 的 planner/reviewer 用 `gemini-4-carbon-high`，worker 看 `worker-mode`；claude/codex 不传模型参数。强度 `auto`：agy 跟模型后缀，claude 用 `xhigh`，codex 不传。换工具时，该角色的模型和强度自动回 `auto`。
 - **并发：** `mode`（整机 `gentle|balanced|extreme`，默认 `balanced`）、`heavy`（整机 `auto` 或 `1–32`）、`workers`（`auto` 或 `1–32`）、`solo-wait`（整机 `auto` 默认 60s 或 `0–600`）、`mem-floor`（整机 `auto` 或 `10–90`）、`cpu-floor`（整机 `auto` 或 `0–90`）。
 - **流程：** `self-check`（`AGY_SELF_CHECK`，`on|off`，默认 `on`，首批干完先自查一遍再送审；关掉以后，汇报缺证据时仍会先补上）、`fix-rounds`（照审核意见自动返工几轮，还没好的带进下一批开头先补，`0–3`，默认 `1`，`0` 不自动返工）、返工上限 `AGY_FIX_TOTAL`（每批，默认和 `fix-rounds` 一样，`fix-rounds` 是 `0` 时为 `4`；设得更大时，返工没好会先重新出方案、开新会话换个做法再改一轮；不在设置界面，只认环境变量和 `config.zsh`）、`boss-context`（默认 `150000`，超过只提醒，`0` 关闭）、`worker-context`（`AGY_WORKER_CONTEXT`，默认 `200000`，`0` 不限，最大 `500000`）、`worker-budget`（`AGY_WORKER_BUDGET`，默认 `3000000`，`0` 不限）、`idle`（默认 `30` 分钟）、`ask-effort`（`auto` = `high`，或探针支持的推理强度）。
 - **界面：** `lang`（整机 `auto|en|zh`）。
@@ -60,7 +61,7 @@
 ## 省 token 要点
 
 - 老板会话最贵：要了解代码、日志、故障时先用 `ask.sh` 交给干活模型去查，每批目标不超过 6 次调用（写说明、跑命令、看结论）。不写代码、不逐个读 diff、不跑测试、不开子代理。
-- 实测：新开 agy 会话光系统提示约 2.9 万全价输入 token；参数不变、隔一两分钟续接主要走缓存（新增约 2 千）；模型或强度一变，缓存就作废。
+- 实测：新开 agy 会话光系统提示约 2.9 万全价输入 token；参数不变、隔一两分钟续接主要走缓存（新增约 2 千）；模型或强度一变，内容还接得上，但缓存作废，要重付整个上下文（实测 6 万，新开只要 3 万），所以换了档脚本就新开会话。额度：同样的输入 token，neon 扣的约是 helium 的 2.4 倍（两次实测的粗估）。
 - 干活会话的钱主要花在「带着多大的上下文、来回多少次」。按 123 个会话、1.5 万次调用统计：缓存读占一半以上；间隔 1 分钟内命中 98%，1–3 分钟 81%，3–5 分钟 55%，10 分钟以上不到三分之一。丢一次缓存要把整个上下文重付一遍，这类调用只占 3%，却占了六成的全价输入。所以上下文封顶定在 20 万：用这些记录模拟，比 40 万少花 19–26%；再低到 12 万以下，压缩和重读反而吃掉省下的。
 - 用 `claude` 审核或出方案时，会话只带读文件的工具（出方案再加查资料），不加载 CLAUDE.md、技能、插件、MCP 和钩子，开头从 4 万多 token 降到约 3500；缓存用 5 分钟档。摘要和账本里的 token 都不含缓存读，缓存读、请求次数和折合费用另写在括号里（费用按官方 API 价格算，用订阅时只看相对高低）。用 Opus 5.6、`xhigh` 真实复跑三批：3340 行源码的首审 4 次请求约 $1.1，1024 行的复审 8 次约 $1.8，小的复审 4 次约 $0.4。同一道难题出方案，以前整份读了约 60 个源文件，请求 23 次、约 $7.8；现在先搜索、只读需要的行段，请求 9 次、约 $2.0，主要结论一致。
 - 老板会话按两天的真实记录统计：每批要 10–40 次请求，每次约 $0.18，一批就是 $2–8，比审核贵。花得最多的是自己读代码、重看干活汇报和截图，所以审核看过的（结论里「审核核对过」那行）不要再看一遍。

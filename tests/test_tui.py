@@ -1770,8 +1770,8 @@ class TuiLayoutAndI18nTest(unittest.TestCase):
             "login.md", "/fake/repo/.agy/", "store.go", "handler", "frontend",
             "7c1e9a20", "2f8b4c61", "9f8e7d6c",
         ] + [f"release-fix-{i}" for i in range(40)] + [f"历史批次-{i}" for i in range(40)]
-        g_set_zh = tui.StyledGrid(31, 100)  # 高到四组设置一屏放得下
-        tui.render(dict(set_st, height=31), g_set_zh)
+        g_set_zh = tui.StyledGrid(40, 100)  # 高到几组设置一屏放得下
+        tui.render(dict(set_st, height=40), g_set_zh)
         for sec in ("角色", "并发", "流程", "界面"):
             self.assertIn(sec, g_set_zh.text())
         self.assertNotIn("group", g_set_zh.text())

@@ -616,6 +616,8 @@ def _cmd_stats(args):
     for name in stats.RANGES:
         cells = [f"{label} {val}" + (f"（{note}）" if note and lang == "zh" else (f" ({note})" if note else "")) for label, val, note, _ in tui_stats.kpis(data[name], data["now"], lang)]
         print(i18n.t(f"stats.range.{name}", lang) + ("：" if lang == "zh" else ": ") + ("，" if lang == "zh" else ", ").join(cells))
+        for model, (ok, n) in sorted(data[name]["first"].items(), key=lambda x: -x[1][1]):
+            print(f"  {model or '?'} {i18n.t('stats.kpi.first', lang)} {ok}/{n}")
     return 0
 
 

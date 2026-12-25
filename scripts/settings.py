@@ -36,6 +36,15 @@ ROLES = ("boss", "planner", "reviewer", "worker")
 LANG_VALUES = ("auto", "en", "zh")
 MODE_VALUES = ("gentle", "balanced", "extreme")
 SWITCH_VALUES = ("on", "off")
+# 干活怎么分：smart 每批按难度选模型和等级；helium、neon 全用这一个；single 全用 worker-model 指定的
+WORKER_MODES = ("smart", "helium", "neon", "single")
+FAMILIES = {  # 简称 → (模型, 不写等级时用哪个)
+    "neon": ("gemini-4-neon", "high"),
+    "helium": ("gemini-helium", "xhigh"),
+    "carbon": ("gemini-4-carbon", "high"),
+    "hydrogen": ("gemini-4-hydrogen", "high"),
+}
+TIERS = {"hard": "gemini-4-neon-xhigh", "normal": "gemini-4-neon-high", "easy": "gemini-helium-high"}
 CLAUDE_EFFORT_VALUES = ("low", "medium", "high", "xhigh", "max")
 AGY_EFFORT_SUFFIXES = ("xhigh", "high", "medium", "low", "max", "none")
 
@@ -174,6 +183,34 @@ SPECS = (
         "role": "worker",
         "field": "effort",
         "desc": "worker reasoning effort (auto or effort)",
+    },
+    {
+        "alias": "worker-mode",
+        "key": "AGY_WORKER_MODE",
+        "default": "smart",
+        "check": "worker_mode",
+        "desc": "how batches get a model (smart|helium|neon|single)",
+    },
+    {
+        "alias": "hard-model",
+        "key": "AGY_HARD_MODEL",
+        "default": "auto",
+        "check": "tier_model",
+        "desc": "model for hard batches in smart mode",
+    },
+    {
+        "alias": "normal-model",
+        "key": "AGY_NORMAL_MODEL",
+        "default": "auto",
+        "check": "tier_model",
+        "desc": "model for normal batches in smart mode",
+    },
+    {
+        "alias": "easy-model",
+        "key": "AGY_EASY_MODEL",
+        "default": "auto",
+        "check": "tier_model",
+        "desc": "model for easy batches in smart mode",
     },
     # 并发
     {
@@ -412,8 +449,49 @@ def strip_agy_effort_suffix(model):
     return m
 
 
+def full_model(text):
+    """「neon」「neon high」「gemini-4-neon xhigh」「gemini-4-neon-xhigh」都写成 (模型全名, 等级)；空的返回两个空串。"""
+    words = re.split(r"[\s,，/]+", (text or "").strip().lower())
+    name = strip_agy_effort_suffix(words[0])
+    effort = words[1] if len(words) > 1 and words[1] in AGY_EFFORT_SUFFIXES else infer_agy_effort(words[0])
+    name, usual = FAMILIES.get(name) or (name, dict(FAMILIES.values()).get(name, ""))
+    effort = effort or usual
+    return (f"{name}-{effort}" if name and effort else name), effort
+
+
+def _worker_by_mode(by_key, info):
+    """按 worker-mode 定干活的模型。smart 时 model 是「普通」那一档，三档都在 tiers 里，每批由 tier.py 挑。"""
+    item = by_key["AGY_WORKER_MODE"]
+    mode = (item["value"] or "smart").strip().lower()
+    named = {x for x in ("model", "effort") if info[f"{x}_raw"].strip().lower() != "auto"}
+    if mode not in WORKER_MODES or (item["source"] == "default" and "model" in named):
+        mode = "single"  # 没选过模式、但指定过干活模型的，照指定的来
+    info["mode"], info["tiers"] = mode, {}
+    for tier, usual in TIERS.items():
+        raw = (by_key[f"AGY_{tier.upper()}_MODEL"]["value"] or "auto").strip()
+        info["tiers"][tier] = full_model(usual if raw.lower() == "auto" else raw)
+    if mode == "single":
+        return
+    if mode == "smart":
+        if "effort" in named and by_key["AGY_NORMAL_MODEL"]["value"] in ("", "auto"):
+            info["tiers"]["normal"] = full_model(f"{info['tiers']['normal'][0]} {info['effort_raw']}")
+        info["model"], info["effort"] = info["tiers"]["normal"]
+    else:
+        info["model"], info["effort"] = full_model(f"{mode} {info['effort_raw'] if 'effort' in named else ''}")
+    info["model_auto_display"], info["effort_auto_display"] = info["model"], info["effort"]
+
+
+def _cheap_worker(info):
+    """查代码、快审这类轻活用哪个：智能协同时用「简单」那一档，别的模式就是干活的模型。"""
+    if info.get("mode") != "smart":
+        return info
+    model, effort = info["tiers"]["easy"]
+    return dict(info, model=model, effort=effort)
+
+
 def _compute_review_fast(raw_val, reviewer_info, worker_info):
     """计算快审模型与强度：agy 下 auto=干活模型同系列 high；其他工具=审核的模型和强度。"""
+    worker_info = _cheap_worker(worker_info)
     tool = (reviewer_info.get("tool") or "").strip().lower()
     val = (raw_val or "").strip()
     is_auto = (not val) or val.lower() == "auto"
@@ -761,6 +839,12 @@ def validate(name, value, env=None, probes=None, home=None, role_tool=None):
         return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(CLAUDE_EFFORT_VALUES), "warning": ""} if low in CLAUDE_EFFORT_VALUES else _err_enum(spec, val, CLAUDE_EFFORT_VALUES)
     if check == "switch":
         return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(SWITCH_VALUES), "warning": ""} if low in SWITCH_VALUES else _err_enum(spec, val, SWITCH_VALUES)
+    if check == "worker_mode":
+        return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(WORKER_MODES), "warning": ""} if low in WORKER_MODES else _err_enum(spec, val, WORKER_MODES)
+    if check == "tier_model":
+        if low == "auto":
+            return {"ok": True, "spec": spec, "value": "auto", "error": "", "options": [], "warning": ""}
+        return _validate_with_probe(spec, full_model(val)[0], "agy_model", "available models", "cli.err.probe_agy_models", env=env, probes=probes)
     if check == "mode":
         return {"ok": True, "spec": spec, "value": low, "error": "", "options": list(MODE_VALUES), "warning": ""} if low in MODE_VALUES else _err_enum(spec, val, MODE_VALUES)
     if check == "cap":
@@ -1058,6 +1142,7 @@ def _compute_roles(by_key):
             "model_auto_display": effective_role_model(role, tool, "auto"),
             "effort_auto_display": effective_role_effort(role, tool, m_raw, "auto"),
         }
+    _worker_by_mode(by_key, roles["worker"])
     return roles
 
 
@@ -1094,6 +1179,10 @@ def _build_resolved_map(env=None, home=None, project_values=None):
         rf_item["effective"] = rf_model
         rf_item["effort"] = rf_eff
         rf_item["auto_display"] = rf_auto_m or (f"effort: {rf_auto_e}" if rf_auto_e else "")
+    for tier, usual in TIERS.items():
+        item = by_key[f"AGY_{tier.upper()}_MODEL"]
+        item["effective"], item["auto_display"] = roles["worker"]["tiers"][tier][0], usual
+    by_key["AGY_WORKER_MODE"]["value"] = roles["worker"]["mode"]  # 没选过模式但指定过干活模型的，如实显示「自选一个」
     for spec in SPECS:
         role = spec.get("role")
         if not role:
@@ -1241,6 +1330,8 @@ def set_value(name, value, home=None, env=None, probes=None, role_tool=None):
         leg = _legacy_key_for(key, cur_tool)
         if leg and leg in vals:
             vals.pop(leg)
+        if key == "AGY_WORKER_MODEL" and res["value"].lower() != "auto" and vals.get("AGY_WORKER_MODE"):
+            vals["AGY_WORKER_MODE"] = "single"  # 指定了干活模型就是要全用它，不然这项不起作用
     else:
         vals[key] = res["value"]
 
@@ -1311,8 +1402,9 @@ def _env_lines(env=None, home=None, project_values=None):
     by_key, roles, proj, cur_env, file_vals = _build_resolved_map(env=env, home=home, project_values=project_values)
     lines = [f"{s['key']}={by_key[s['key']]['value']}" for s in SPECS]
     # 兼容老键导出解析后的实际命令行值（auto 已解析），供老脚本或自定义 config.zsh 直接使用
-    lines.append(f"AGY_MODEL={roles['worker']['model']}")
-    lines.append(f"AGY_EFFORT={roles['worker']['effort']}")
+    cheap = _cheap_worker(roles["worker"])  # 只有查代码的 ask.sh 还在用这两个；派活的模型由 tier.py 定
+    lines.append(f"AGY_MODEL={cheap['model']}")
+    lines.append(f"AGY_EFFORT={cheap['effort']}")
     for s in LEGACY_SPECS:
         k = s["key"]
         if k in ("AGY_MODEL", "AGY_EFFORT"):
