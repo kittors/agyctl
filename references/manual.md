@@ -124,6 +124,7 @@
 | `<批次>-replan.md`、`<批次>-replan.plan.md` | `AGY_FIX_TOTAL` 设得比 `fix-rounds` 大、返工没好时，重新查原因的要求和换做法的方案 |
 | `leftover.md` | 返工还没修好的几批，带进了哪一批；修好后自动划掉 |
 | `minor.md` | 审核提过、没有返工、你看得见的小毛病，交付前统一改完 |
+| `~/.local/state/agy/lessons/<项目>.md` | 错题本：审核退回过的错，每个项目一本，派活时自动带上，可以手改 |
 | `next.md` | 你看不见的小毛病（代码写法之类），留到下一版 |
 | `full-auto` | 完全放权的记录 |
 | `rules.md`、`config.zsh`（可选） | 覆盖默认的 agy 规则；项目设置 |

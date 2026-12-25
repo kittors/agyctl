@@ -246,6 +246,9 @@ build_batch_prompt() {
   local said=""
   [[ $ROLE == worker ]] || said=$(python3 -I "$SKILL/scripts/goal.py" said "$STATE" "$batch_name")
   [[ -n $said ]] && p+=$'\n\n'"## 用户原话（这一批要做到的，和上面说法对不上的以它为准）"$'\n'"$said"
+  local book=""
+  [[ $ROLE == worker || $batch_name == *-fix<->* ]] || book=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/lessons.py" show "$ROOT")
+  [[ -n $book ]] && p+=$'\n\n'"## 错题本（这个项目以前被审核退回过的，开工前看一遍，交活前逐条对一遍）"$'\n'"$book"
   local askf="$STATE/$batch_name.ask.md"
   local inbox="$STATE/$batch_name.inbox.md"
   local fb="$STATE/$batch_name-<名>.md"
@@ -880,6 +883,9 @@ PY
     [[ -n $rev_code ]] && CHAIN_CODES+=("$rev_code")
     [[ -n $rev_verdict ]] || rev_verdict=ask
     (( LAST_SUGGEST_COUNT > 0 )) && python3 -I "$SKILL/scripts/rework.py" minor "$STATE" "$ORIG_B" "$LAST_REVIEW_FILE"
+
+    # 首审退回的记进错题本；复审说的多半是同一处，不重复记
+    [[ $rev_verdict == rework ]] && (( round == 0 )) && AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/lessons.py" note "$ROOT" "$LAST_REVIEW_FILE"
 
     if [[ $rev_verdict == pass ]]; then
       FINAL_VERDICT=pass

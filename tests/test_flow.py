@@ -131,6 +131,9 @@ if role_kind == "review":
     elif mode == "severe_until_rest":
         resp = ("结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n" if "-rest.md" in prompt else
                 "结论：返工\\n必须改：\\n- [类别3][验收 1] 重启后草稿丢了（app.txt:1）\\n  - 原因：没落盘\\n需要老板看：\\n- 无\\n")
+    elif mode == "lesson":
+        resp = ("结论：返工\\n必须改：\\n- [类别1][1] 清理没接上（a.py:1）\\n  - 原因：没人调\\n  - 教训：新函数要接进流程\\n需要老板看：\\n- 无\\n"
+                if n <= 1 else "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n")
     elif mode == "whole":
         again = "### 上一轮必须改" in prompt
         resp = ("结论：返工\\n必须改：\\n- [类别1][0.2] 退出后没回首页（app.txt:1）\\n需要老板看：\\n- 无\\n"
@@ -799,6 +802,24 @@ class FlowTest(unittest.TestCase):
             self.assertIn("## 用户原话（这一批要做到的", c["prompt"])
             self.assertIn("- 「要能登录」", c["prompt"])
             self.assertNotIn("也要能退出", c["prompt"])
+
+    def test_lesson_from_a_rework_reaches_the_next_batch(self):
+        """首审退回时写的教训进错题本，下一批的干活和审核都看得到；复审不重复记。"""
+        for name in ("l-1", "l-2"):
+            self._write_brief(name)
+        r = self._run_batches("l-1", FAKE_REVIEW_MODE="lesson")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("错题本", self._calls()[0]["prompt"].split("---")[-1], "本子是空的就不带")
+        r = self._run_batches("l-2", "--resume", "l-1", FAKE_REVIEW_MODE="lesson")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        work = {c["env"]["AGY_BATCH"]: c["prompt"] for c in self._calls()}
+        self.assertIn("交活前逐条对一遍）\n- 新函数要接进流程", work["l-2"])
+        self.assertNotIn("交活前逐条对一遍", work["l-1-fix1"])
+        self.assertIn("照抄下面的原文。没犯的不用提。\n\n- 新函数要接进流程", self._calls("review")[-1]["prompt"])
+        books = glob.glob(os.path.join(self.home, "lessons", "*.md"))
+        self.assertEqual(len(books), 1)
+        with open(books[0], encoding="utf-8") as f:
+            self.assertIn("- 新函数要接进流程（1 次，", f.read())
 
     def test_auto_rework_off_still_stops_for_boss(self):
         for name in ("off-1", "off-2"):

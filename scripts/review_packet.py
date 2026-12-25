@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
 import goal  # noqa: E402
+import lessons  # noqa: E402
 import rework  # noqa: E402
 import selfcheck  # noqa: E402
 
@@ -222,6 +223,12 @@ ACCEPT = """
 - 汇报里的「没测」：确实要真机、真实账号、付费服务的不判返工，在「需要老板看」里照写一条 `- 没测：…`；现在的条件能测却没测的，算类别 4。"""
 
 
+def book_block(root):
+    """错题本：写教训时对着它，同一类错才数得到一起。"""
+    text = lessons.show(root)
+    return text and "\n---\n## 错题本（这个项目以前退回过的）\n又犯了的，那条「教训」照抄下面的原文。没犯的不用提。\n\n" + text
+
+
 def lack_block(a):
     """脚本拿用例、步骤记录和文件核对过，补过一次还缺的证据。"""
     if a.rereview or not a.code:
@@ -248,6 +255,8 @@ def build(a):
         )
     parts.append(f"\n---\n## 批次说明\n路径：{a.brief}\n\n{brief}")
     parts.append(said_block(a.state, a.batch))
+    if not a.rereview:
+        parts.append(book_block(a.root))
     parts.append(cuts_block(a.state, a.batch))
     parts.append(ask_block(a.state, a.batch))
     parts.append(f"\n---\n## 干活汇报\n路径：{a.out}\n\n{report}")
