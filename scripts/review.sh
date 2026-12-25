@@ -194,6 +194,10 @@ if [[ $REVIEW_TIER == fast ]] && { (( IS_REREVIEW )) || [[ $B == *-fix<->* ]] };
   REVIEW_TIER=deep
   REVIEW_TIER_REASON="返工后的复审"
 fi
+if [[ $REVIEW_TIER == fast && ( $B == *-final-check || $B == *-final-check<-> ) ]]; then
+  REVIEW_TIER=deep
+  REVIEW_TIER_REASON="成品总验收"
+fi
 
 if [[ $REVIEW_TIER == fast ]]; then
   fast_json=$(python3 -I "$SKILL/scripts/settings.py" role reviewer-fast --json --state "$STATE" --root "$ROOT") || fast_json=""

@@ -189,13 +189,13 @@ class SelfCheckTest(unittest.TestCase):
                 f.write(text)
 
         put("a", "# 任务\n做甲。\n")
-        self.assertEqual(selfcheck.brief_gaps(self.state, "a"), ["用例", "「真实环境验收」一节"])
-        for name in ("a-fix1", "a-cont", "a-cut2", "a-rest"):
+        self.assertEqual(selfcheck.brief_gaps(self.state, "a"), ["用例", "「真实环境验收」一节", "「用户原话」一节（一字不改；要分几批做的写进 goal.md）"])
+        for name in ("a-fix1", "a-cont", "a-cut2", "a-rest", "a-final-tidy", "a-final-check"):
             put(name, "接着做\n")
             self.assertEqual(selfcheck.brief_gaps(self.state, name), [], name)
         put("small", "# 统一改小毛病\n- 头像\n")
         self.assertEqual(selfcheck.brief_gaps(self.state, "small"), [])
-        put("b", "# 任务\n- 用例：不需要：只查资料\n\n## 真实环境验收\n不需要：没改代码\n")
+        put("b", "# 任务\n用户原话：「查一下」\n- 用例：不需要：只查资料\n\n## 真实环境验收\n不需要：没改代码\n")
         self.assertEqual(selfcheck.brief_gaps(self.state, "b"), [])
         put("goal", "# 目标\n1. 甲\n")
         self.assertEqual(selfcheck.brief_gaps(self.state, "b"), ["「对应总清单：<序号>」（不在总清单里的写「无」）"])

@@ -7,7 +7,7 @@
 | 用法 | 命令 | 说明 |
 |---|---|---|
 | 出方案并拆批 | `<skill>/scripts/plan.sh <名> [--resume]` | 按 `planner` 设置（默认 `agy`）只读出方案，保存 `<名>.plan.md` 和 `<名>-1.md`、`<名>-2.md`，打印不超过 15 行摘要；`codex-plan.sh` 为转发兼容 |
-| 派活（支持连续派批） | `<skill>/scripts/agy-run.sh <批次> [批次2 …] [--resume <上一批\|会话ID>] [--no-review] [--more-fix]` / `<批次> --answer` | 连续多批通过后自动续接同一会话，停下或全完只叫醒一次（≤ 30 行）；`--no-review` 对每批生效，`--answer` 仅单批；干完自动跑 `check.py` 和 `review.sh`；断网报错或无动静超 6 分钟自动等网通续接（最多 3 次）；审核不过先返工 `fix-rounds` 轮（默认 1），还没好的少而不严重就写进下一批说明开头先补，其余自动排一批 `<批次>-rest` 清理，都接着跑，清理过还不行才记进 `leftover.md` 收口；说明缺用例或真实环境验收的不派；干活的切出来的 `<批次>-cut2`、`-cut3`… 自动排在这一批后面；用户专门要求接着改同一批时加 `--more-fix` 重新数 |
+| 派活（支持连续派批） | `<skill>/scripts/agy-run.sh <批次> [批次2 …] [--resume <上一批\|会话ID>] [--no-review] [--more-fix]` / `<批次> --answer` / `--accept` | 连续多批通过后自动续接同一会话，停下或全完只叫醒一次（≤ 30 行）；有总清单的做完后自动收尾、做总验收，老板自己打完勾的用 `--accept`；`--no-review` 对每批生效，`--answer` 仅单批；干完自动跑 `check.py` 和 `review.sh`；断网报错或无动静超 6 分钟自动等网通续接（最多 3 次）；审核不过先返工 `fix-rounds` 轮（默认 1），还没好的少而不严重就写进下一批说明开头先补，其余自动排一批 `<批次>-rest` 清理，都接着跑，清理过还不行才记进 `leftover.md` 收口；说明缺用例或真实环境验收的不派；干活的切出来的 `<批次>-cut2`、`-cut3`… 自动排在这一批后面；用户专门要求接着改同一批时加 `--more-fix` 重新数 |
 | 单独审核 | `<skill>/scripts/review.sh <批次> [--prev-review-rev <rev>] [--prev-review <file>]` | 按 `check.py` 自动分快审/细审，查到的事实交给审核一起判断；复审只看上轮必须改与增量 diff；结论写 `<批次>.review.md` |
 | 静态检查 | `python3 -I <skill>/scripts/check.py --repo <root> [--base <rev>] [--parent-code <编号>] [--runs <dir>] [--out <diff>] [--json]` | 不花 token 判审核档位，列出未提交、AI 署名、本批残留的分身分支、作者、CI/门禁、删断言、新跳过，生成 `-W`（过大退回 `-U15`）diff |
 | 状态与列表 | `<skill>/scripts/status.sh [编号 \| 组编号 \| list]` | 查本组、某次运行、某组或所有组 |

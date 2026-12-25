@@ -8,6 +8,7 @@ from tests import helpers
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import goal  # noqa: E402
 import rework  # noqa: E402
+import selfcheck  # noqa: E402
 import status  # noqa: E402
 
 
@@ -23,6 +24,10 @@ class GoalTest(unittest.TestCase):
 
     def _batch(self, name, nos):
         self._put(name, f"# {name}\n\n对应总清单：{nos}\n")
+
+    def _text(self, name):
+        with open(os.path.join(self.state, name + ".md"), encoding="utf-8") as f:
+            return f.read()
 
     def _goal(self):
         with open(os.path.join(self.state, "goal.md"), encoding="utf-8") as f:
@@ -82,13 +87,112 @@ class GoalTest(unittest.TestCase):
 
     def test_all_done_seals_and_new_goal_starts_over(self):
         self._batch("a", "1、2、3")
-        self.assertIn("总进度 3/3（这批加 3 条），全部做完。到这里封口", goal.note(self.state, "a"))
+        self.assertIn("总进度 3/3（这批加 3 条），全部做完。清单到这里封口", goal.note(self.state, "a"))
         self.assertTrue(goal.sealed(self.state))
         self.assertNotIn("封口", goal.note(self.state, "a"))
         self._put("goal", "# 下一件事\n- [ ] 1. 导出\n- [ ] 2. 打印\n")
         self._batch("n", "2")
         self.assertIn("总进度 1/2", goal.note(self.state, "n"))
         self.assertIn("- [ ] 1. 导出", self._goal(), "以前那份总清单的批次不算进来")
+
+    WHOLE = ("# 做完登录\n\n## 用户原话（一字不改）\n- 「我要能登录，1 秒内进去」→ 1、2\n- 「忘了密码也能找回来」→ 3\n"
+             "- 「你忙吗」→ 不用做：闲聊\n\n## 清单\n- [ ] 1. 能登录\n- [ ] 2. 登录不超过 1 秒\n- [ ] 3. 找回密码\n\n"
+             "## 总验收\n### 起什么\n- 用例：\n  - 1.1 点登录 → 进去\n  - 2. 点忘记密码 → 收到邮件\n")
+
+    def _ran(self, name):
+        """当成这一批跑完、过审了：记账、看要不要收尾。"""
+        with open(os.path.join(self.state, name + ".json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        rework.passed(self.state, name)
+        goal.note(self.state, name)
+        return goal.wrap(self.state, name)
+
+    def test_every_sentence_must_match_the_list_before_work_starts(self):
+        self._put("goal", self.WHOLE)
+        self.assertEqual(goal.items(self.state), [("1", False, "能登录"), ("2", False, "登录不超过 1 秒"), ("3", False, "找回密码")])
+        self.assertEqual(goal.gaps(self.state), [])
+        self._put("goal", self.WHOLE.replace("→ 3", "").replace("→ 1、2", "→ 1、7").replace("- 「你忙吗」", "- 你忙吗").split("## 总验收")[0])
+        out = "\n".join(goal.gaps(self.state))
+        for x in ("「忘了密码也能找回来」没写对应清单哪几条", "写的第 7 条清单里没有", "没写成 - 「原话」→ 1、2：- 你忙吗", "「总验收」一节"):
+            self.assertIn(x, out)
+        self._put("goal", self.WHOLE.replace("[ ] 1", "[x] 1").replace("## 清单", "- 「还要能换头像」\n\n## 清单"))
+        self.assertIn("「还要能换头像」没写对应清单哪几条", "".join(goal.gaps(self.state)), "做到一半补的原话也要对上")
+        self._put("goal", "# 旧的\n- [x] 1. 甲\n- [ ] 2. 乙\n")
+        self.assertEqual(goal.gaps(self.state), [], "升级前就做到一半的不拦")
+
+    def test_batch_gets_the_words_it_has_to_meet(self):
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1")
+        self._put("a-cut2", "# 第二段\n")
+        self.assertEqual(goal.said(self.state, "a"), "- 「我要能登录，1 秒内进去」")
+        self.assertEqual(goal.said(self.state, "a-cut2"), "- 「我要能登录，1 秒内进去」")
+        os.remove(os.path.join(self.state, "goal.md"))
+        self.assertEqual(goal.said(self.state, "a"), "")
+        self._put("job", "# 活\n\n## 用户原话\n- 「要快」\n\n## 别的\n- 甲\n")
+        self._put("job-2", "# 编排拆出来的\n")
+        self.assertEqual(goal.said(self.state, "job-2"), "- 「要快」", "编排拆批前的说明里有")
+        self.assertEqual(goal.said(self.state, "job"), "", "说明里已经有，不重复")
+        self._put("one", "# 活\n用户原话：「要快」\n")
+        self.assertEqual(goal.told(self.state, "one"), "「要快」")
+        self._put("no", "# 活\n- 改门禁。用户原话：「可以」\n")
+        self.assertEqual(goal.told(self.state, "no"), "", "例外里引的一句不算")
+
+    def test_wraps_up_with_a_tidy_batch_then_a_whole_check(self):
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1、2")
+        self._batch("b", "3")
+        self.assertEqual(self._ran("a"), ("", ""), "还有没做的，不收尾")
+        self._put("minor", rework._MINOR_HEAD + "\n### a\n- 按钮偏了\n")
+        rework._write(os.path.join(self.state, "leftover.md"), "# 遗留\n\n## b（12-25 10:00，返工 1 轮）\n- 邮件没发出去\n审核：x\n")
+        goal.note(self.state, "b")
+        name, text = goal.wrap(self.state, "b")
+        self.assertEqual(name, "b-final-tidy")
+        self.assertEqual(goal.open_items(self.state), ["3"], "遗留没补好就不打勾")
+        tidy = self._text(name)
+        self.assertIn("- 邮件没发出去", tidy)
+        self.assertIn("- 按钮偏了", tidy)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "minor.md")))
+        self.assertEqual(goal.wrap(self.state, "b")[0], "b-final-tidy", "写好还没跑的接着用")
+        name, _ = self._ran("b-final-tidy")
+        self.assertEqual(name, "b-final-check")
+        self.assertEqual(goal.open_items(self.state), [], "遗留补好了，补上打勾")
+        brief = self._text(name)
+        self.assertEqual([n for n, _ in selfcheck.cases(brief)], ["0.1", "0.2", "1.1", ""])
+        self.assertNotIn("你忙吗", brief)
+        self.assertTrue(selfcheck.needs_live(brief))
+        self.assertEqual(selfcheck.brief_gaps(self.state, name), [])
+        self._put(name + ".out", "- 没测：真机推送，没有真机，装一次看看\n")
+        done, text = self._ran(name)
+        self.assertEqual(done, "")
+        self.assertIn("总验收过了，可以交付", text)
+        self.assertIn("没测 1 条：真机推送", text)
+        self._batch("z", "无")
+        self.assertEqual(self._ran("z"), ("", ""), "验收过了，再派杂活不重来")
+        self.assertEqual(goal.wrap(self.state)[0], "z-final-check", "老板自己要的照做")
+        self._put("goal", self._goal().replace("\n## 总验收", "- [ ] 4. 能换头像\n\n## 总验收"))
+        self._batch("c", "4")
+        self.assertEqual(self._ran("c")[0], "c-final-check", "又加了要求，做完再验一次")
+
+    def test_what_is_still_missing_is_told_as_it_is(self):
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1、2")
+        self._batch("b", "3")
+        self._ran("a")
+        self.assertEqual(self._ran("b")[0], "b-final-check")
+        self._put("minor", rework._MINOR_HEAD + "\n### b-final-check\n- 按钮偏了\n")
+        self._put("leftover", "# 遗留\n\n## b-final-check（12-25 10:00，返工 1 轮）\n- 甲\n审核：x\n")
+        goal.note(self.state, "b-final-check")
+        text = goal.wrap(self.state, "b-final-check")[1]
+        self.assertIn("还差：b-final-check 还有没改好的", text)
+        self.assertIn("还有 1 条小毛病", text)
+        self.assertNotIn("可以交付", text)
+
+    def test_single_batch_goal_is_not_checked_twice(self):
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1、2、3")
+        name, text = self._ran("a")
+        self.assertEqual(name, "")
+        self.assertIn("可以交付", text)
 
 
 if __name__ == "__main__":

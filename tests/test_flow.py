@@ -131,6 +131,12 @@ if role_kind == "review":
     elif mode == "severe_until_rest":
         resp = ("结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n" if "-rest.md" in prompt else
                 "结论：返工\\n必须改：\\n- [类别3][验收 1] 重启后草稿丢了（app.txt:1）\\n  - 原因：没落盘\\n需要老板看：\\n- 无\\n")
+    elif mode == "whole":
+        again = "### 上一轮必须改" in prompt
+        resp = ("结论：返工\\n必须改：\\n- [类别1][0.2] 退出后没回首页（app.txt:1）\\n需要老板看：\\n- 无\\n"
+                if "## 这一批是成品总验收" in prompt and not again and n < 6 else
+                "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n" + (
+                    "建议（不返工）：\\n- [看得见] 按钮偏了（a.css:1）\\n- [看不见] 函数可以拆小（a.ts:9）\\n" if n < 3 else ""))
     elif mode == "suggest_only_rework":
         sugs = "\\n".join(f"- 建议 {{i}}" for i in range(1, 13))
         resp = "结论：返工\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n" + sugs + "\\n"
@@ -732,11 +738,14 @@ class FlowTest(unittest.TestCase):
     def test_goal_progress_and_stop_when_nothing_moves(self):
         """有总清单：批次过了就打勾、结论里写还剩什么；连着三批没往前就停下来换办法。"""
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
-            f.write("# 做完登录\n\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n- [ ] 3. 忘记密码\n")
+            f.write("# 做完登录\n\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n- [ ] 3. 忘记密码\n\n## 用户原话\n- 「登录要全」→ 1、2、3\n")
         self._write_brief("g-0")
         r0 = self._run_batches("g-0")
         self.assertEqual(r0.returncode, 2)
         self.assertIn("缺：「对应总清单：<序号>」", r0.stdout)
+        self.assertIn("- 「总验收」一节", r0.stdout)
+        with open(os.path.join(self.state, "goal.md"), "a", encoding="utf-8") as f:
+            f.write("\n## 总验收\n- 从登录走到退出\n")
         self._write_brief("g-1", "# 登录\n\n对应总清单：1、2（部分）\n")
         r1 = self._run_batches("g-1")
         self.assertIn("总进度 1/3（这批加 1 条），还剩 2 条：2 能退出；3 忘记密码", r1.stdout)
@@ -748,6 +757,48 @@ class FlowTest(unittest.TestCase):
         self.assertIn("停在：g-4（总进度没往前）", r2.stdout)
         self.assertIn("还剩：g-5", r2.stdout)
         self.assertIn("连着 3 批总进度没往前", r2.stdout)
+
+    def test_whole_product_is_tidied_and_checked_before_delivery(self):
+        """清单做完后自动收尾：看得见的小毛病先改完，再把成品从头用一遍；不合格改一次再验，不用老板派。"""
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n## 用户原话\n- 「要能登录」→ 1\n- 「也要能退出」→ 2\n\n## 清单\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n\n"
+                    "## 总验收\n- 用例：\n  - 1.1 登录再退出 → 回到首页\n")
+        self._write_brief("w-1", "# 登录\n\n对应总清单：1\n")
+        self._write_brief("w-2", "# 退出\n\n对应总清单：2\n")
+        r = self._run_batches("w-1", "w-2", FAKE_REVIEW_MODE="whole")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self._calls()
+        self.assertEqual([c["env"]["AGY_BATCH"] for c in calls],
+                         ["w-1", "w-2", "w-2-final-tidy", "w-2-final-check", "w-2-final-check", "w-2-final-check-fix1"])
+        work = {c["env"]["AGY_BATCH"]: c["prompt"] for c in reversed(calls)}
+        proof = [c["prompt"] for c in calls if c["prompt"].startswith("交活前补证据")]
+        self.assertEqual(len(proof), 1, "总验收没改代码也要有证据，缺了先补再送审")
+        self.assertIn("- [看得见] 按钮偏了", work["w-2-final-tidy"])
+        self.assertNotIn("函数可以拆小", work["w-2-final-tidy"])
+        self.assertIn("0.2 「也要能退出」（清单 2）", work["w-2-final-check"])
+        checks = [c["prompt"] for c in self._calls("review") if "## 这一批是成品总验收" in c["prompt"]]
+        self.assertEqual(len(checks), 2, "改完再验一次")
+        self.assertIn("细审", checks[0])
+        self.assertIn("总验收过了，可以交付", r.stdout)
+        self.assertIn("[w-2-final-check] 结果：通过（返工 1 轮）", r.stdout)
+        # 老板自己打完勾的，用 --accept 单独做一次
+        r2 = self._run_batches("--accept")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("可以交付", r2.stdout)
+
+    def test_batch_prompt_and_review_carry_the_users_words(self):
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n## 用户原话\n- 「要能登录」→ 1\n- 「也要能退出」→ 2\n\n## 清单\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n\n## 总验收\n- 走一遍\n")
+        self._write_brief("w-1", "# 登录\n\n对应总清单：1\n", cases=False)
+        with open(os.path.join(self.state, "w-1.md"), "a", encoding="utf-8") as f:
+            f.write("- 用例：登录 → 进去\n\n## 真实环境验收\n不需要：测试\n")
+        r = self._run_batches("w-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("final-", r.stdout, "清单没做完不收尾")
+        for c in (self._calls()[0], self._calls("review")[0]):
+            self.assertIn("## 用户原话（这一批要做到的", c["prompt"])
+            self.assertIn("- 「要能登录」", c["prompt"])
+            self.assertNotIn("也要能退出", c["prompt"])
 
     def test_auto_rework_off_still_stops_for_boss(self):
         for name in ("off-1", "off-2"):

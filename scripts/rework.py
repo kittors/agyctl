@@ -31,7 +31,10 @@ _MUST_RE = re.compile(r"^(?:\*\*)?必须改(?:\*\*)?[：:]?\s*$")
 _AFTER_MUST_RE = re.compile(r"^(?:\*\*)?(?:需要老板看|建议(?:（不返工）|\(不返工\))?(?:\*\*)?[：:]?\s*$)")
 _SUGGEST_RE = re.compile(r"^(?:\*\*)?建议(?:（不返工）|\(不返工\))?(?:\*\*)?[：:]?\s*$")
 _AFTER_SUGGEST_RE = re.compile(r"^(?:#|---|(?:\*\*)?[^\s\-*•].{0,12}[：:])")
-_CUT_RE = re.compile(r"-(?:cut\d+|rest)$")
+_CUT_RE = re.compile(r"-(?:cut\d+|rest|final-tidy\d*|final-check\d*)$")
+_LAST_RE = re.compile(r"-(rest|final-tidy|final-check)\d*$")  # 这几种还没好就不再另排清理批
+_ACCEPT_RE = re.compile(r"-final-check\d*$")
+_UNSEEN_RE = re.compile(r"^\W*看不见")
 # 审核在「必须改」每条开头写的类别：2 越权泄漏，3 丢数据，1 里写了「改坏」的是原来能用的功能被改坏
 _SEVERE_RE = re.compile(r"^\W*(?:类别\s*)?[23](?!\d)|^[^\]】]*(?:改坏|越权|泄漏|丢数据)")
 CARRY_MAX = 3  # 最多带这么多处进下一批，多了下一批又做不完
@@ -149,12 +152,18 @@ def derived(state, batch, text=""):
 
 def minor(state, batch, review):
     """小毛病攒进 minor.md：它本身就是一份批次说明，最后改个名就能派。说过的不重复记。
-    总清单全做完以后再冒出来的，记进 next.md 留到下一版。"""
-    import goal  # goal 也要用这里的函数，放在里面免得互相等
-    path = os.path.join(state, "next.md" if goal.sealed(state) else "minor.md")
-    text = _read(path) or _MINOR_HEAD
-    new = [x for x in suggestions(review) if x not in text]
-    if new:
+    审核标了 [看不见] 的不影响用户，记进 next.md 留到下一版；没标的当成看得见。"""
+    seen, unseen, now = [], [], None
+    for line in suggestions(review):
+        if now is None or not line[0].isspace():
+            now = unseen if _UNSEEN_RE.match(line) else seen
+        now.append(line)
+    for name, found in (("minor.md", seen), ("next.md", unseen)):
+        path = os.path.join(state, name)
+        text = _read(path) or _MINOR_HEAD
+        new = [x for x in found if x not in text]
+        if not new:
+            continue
         head = f"### {batch_of(state, batch)}"
         text = text.rstrip("\n") + "\n"
         # 同一批的首审和复审挨着写在一个标题下
@@ -284,8 +293,9 @@ def settle(state, batch, nxt, review):
     if not must:
         return "stop"
     n = sum(1 for x in must if not x[0].isspace())
-    if batch.endswith("-rest"):  # 清理过一次还没好，不再清理第二次
-        if severe(must) or len(left_names(state)) >= LEFT_MAX:
+    last = _LAST_RE.search(batch)
+    if last:  # 清理、收尾、总验收过一次还没好，不再清理第二次
+        if severe(must) or (last.group(1) == "rest" and len(left_names(state)) >= LEFT_MAX):
             return "stop"
         return f"leave\n{batch} 清理过还有 {n} 处没好，不影响使用，记在 {_left_path(state)}，接着往下跑"
     if nxt and n <= CARRY_MAX and not severe(must) and _read(os.path.join(state, nxt + ".md")).strip():
@@ -315,6 +325,8 @@ def _close_text(state, batch, used, total):
 def next_step(state, per, total, batch, review):
     """先照审核意见返工 per 轮；还没好就收口，由下一批开头补。上限比 per 大时，中间再换一次方案。"""
     used, replanned = history(state, batch)
+    if _ACCEPT_RE.search(batch_of(state, batch)):  # 总验收最多两轮：用一遍，改一次再验
+        per, total = min(per, 1), 1
     if used < total:
         if per <= 0:
             return "stop"  # 用户关了自动返工，怎么改由老板定
@@ -416,6 +428,7 @@ def brief(state, batch, new_batch, how, review, plan=""):
 
 
 def passed(state, batch):
+    import goal  # goal 也要用这里的函数，放在里面免得互相等
     path = _left_path(state)
     text = _read(path)
     left = _left_settle(state, text, batch_of(state, batch))
@@ -425,13 +438,15 @@ def passed(state, batch):
             os.remove(path)
         else:
             _write(path, left.rstrip("\n") + "\n")
+    if goal.items(state):
+        return ""  # 有总清单的由脚本收尾，不用老板另派
     notes = []
     if names:
         notes.append(f"还有 {len(names)} 批没修好（{'、'.join(names)}），见 {path}：计划里的批都做完后合成一批，重新出方案做一次")
     small = os.path.join(state, "minor.md")
     n = len(re.findall(r"(?m)^[-*•] ", _read(small)))
     if n:
-        notes.append(f"攒了 {n} 条小毛病，见 {small}：计划里的批都做完后，把它改名成 <名>.md 派一批统一改，只改一次")
+        notes.append(f"攒了 {n} 条小毛病，见 {small}：交付前要改完，计划里的批都做完后把它改名成 <名>.md 派一批统一改，只改一次")
     return "\n".join(notes)
 
 

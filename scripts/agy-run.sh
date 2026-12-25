@@ -5,11 +5,13 @@
 # 还没好的少而不严重就带进下一批开头先补，多的、严重的单独排一批 <批次>-rest 清理，都接着往下跑；清理过还不行才交给老板收口。
 # AGY_FIX_TOTAL 设得比它大时，中间再换一次方案。
 # 干活的觉得一批太大，会切成 <批次>-cut2、-cut3…，自动排在这一批后面。
+# 有总清单（goal.md）的，清单做完后自动收尾，见 goal.py：<批次>-final-tidy 收遗留和看得见的小毛病，<批次>-final-check 把成品从头用一遍。
 # 干活的提问先让它按自己的建议定；必须用户点头的不做、不绕过，记下来接着跑后面不受影响的批，最后一起列给老板。
 # 用法：
 #   agy-run.sh <批次> [批次2 …] [--resume <批次|会话ID>] [--no-review] [--more-fix]
 #   （--more-fix：用户专门要求接着改同一批时才加，返工轮数重新数）
 #   agy-run.sh <批次> --answer [--no-review]
+#   agy-run.sh --accept                        老板自己打完勾的，做总验收
 #   agy-run.sh path                            打印状态目录
 # 整个脚本包在一对大括号里：zsh 先读完再执行，运行中改这个文件不会影响正在跑的那次。
 {
@@ -27,6 +29,7 @@ HAS_RESUME=0
 RESUME_ARG=""
 HAS_ANSWER=0
 MORE_FIX=0
+ACCEPT=0
 BATCHES=()
 while (( $# > 0 )); do
   case $1 in
@@ -36,6 +39,7 @@ while (( $# > 0 )); do
       [[ $# -ge 2 ]] || { print -r -- "--resume 后面要给批次名或会话 ID"; exit 2; }
       HAS_RESUME=1; RESUME_ARG=$2; shift 2 ;;
     --answer) HAS_ANSWER=1; shift ;;
+    --accept) ACCEPT=1; shift ;;
     --) shift; BATCHES+=("$@"); break ;;
     --*) print -r -- "不认识的参数：$1"; exit 2 ;;
     *) BATCHES+=("$1"); shift ;;
@@ -44,7 +48,13 @@ done
 [[ ${BATCHES[1]:-} == path && ${#BATCHES[@]} == 1 ]] && { print -r -- "$STATE"; exit 0; }
 # agy 里面不能直接再开 agy（同一目录会互相等死）；要并行用 agy-fork
 [[ -n ${AGY_CODE:-} ]] && { print "agy 运行中不能再调 agy-run.sh；要并行请用 agy-fork"; exit 2; }
-(( ${#BATCHES[@]} >= 1 )) || { print -r -- "用法：agy-run.sh <批次> [批次2 …] [--resume <批次|会话ID> | --answer] [--no-review] [--more-fix]"; exit 2; }
+# 老板自己打完勾的，用它做总验收：说明由脚本照总清单写好
+if (( ACCEPT && ! ${#BATCHES[@]} )); then
+  _m=$(python3 -I "$SKILL/scripts/goal.py" wrap "$STATE")
+  [[ -n $_m ]] || { print -r -- "没有总清单（$STATE/goal.md），做不了总验收"; exit 2; }
+  BATCHES=("${_m%%$'\n'*}")
+fi
+(( ${#BATCHES[@]} >= 1 )) || { print -r -- "用法：agy-run.sh <批次> [批次2 …] [--resume <批次|会话ID> | --answer] [--no-review] [--more-fix] | --accept"; exit 2; }
 
 conv_of() {
   python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("conversation_id", ""))' "$1" 2>/dev/null
@@ -233,6 +243,9 @@ build_batch_prompt() {
   else
     p="$(<"$RULES")"$'\n\n---\n\n'"$WNOTE$(<"$brief_file")"
   fi
+  local said=""
+  [[ $ROLE == worker ]] || said=$(python3 -I "$SKILL/scripts/goal.py" said "$STATE" "$batch_name")
+  [[ -n $said ]] && p+=$'\n\n'"## 用户原话（这一批要做到的，和上面说法对不上的以它为准）"$'\n'"$said"
   local askf="$STATE/$batch_name.ask.md"
   local inbox="$STATE/$batch_name.inbox.md"
   local fb="$STATE/$batch_name-<名>.md"
@@ -981,6 +994,14 @@ PY
   if [[ $FINAL_VERDICT == (pass|rework_limit) ]]; then
     GOAL_NOTE=$(python3 -I "$SKILL/scripts/goal.py" note "$STATE" "$ORIG_B")
     [[ $GOAL_NOTE == stuck$'\n'* ]] && STUCK=1 GOAL_NOTE=${GOAL_NOTE#*$'\n'}
+    # 清单做到头了：接着收遗留和看得见的小毛病，再把成品从头用一遍。没走完的、等用户点头的先不收
+    if [[ -n $GOAL_NOTE && ( $FINAL_VERDICT == pass || $LEFT_BEHIND == 1 ) ]] && (( ! ${#REMAIN_BATCHES[@]} && ! ${#ASKS[@]} )); then
+      WRAP=$(python3 -I "$SKILL/scripts/goal.py" wrap "$STATE" "$ORIG_B")
+      if [[ -n $WRAP ]]; then
+        GOAL_NOTE+=$'\n'${WRAP#*$'\n'}
+        [[ ${WRAP%%$'\n'*} == - ]] || { STUCK=0; queue_next "${WRAP%%$'\n'*}"; }
+      fi
+    fi
   fi
 
   if (( ! IS_MULTI )); then

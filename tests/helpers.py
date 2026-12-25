@@ -13,7 +13,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 SCRIPTS_BIN = os.path.join(SCRIPTS_DIR, "bin")
 # 要送审的批次说明必须有这两样，不然派活前就被拦下
-CASES = "\n- 用例：跑一遍 → 成功\n\n## 真实环境验收\n不需要：测试用的说明\n"
+CASES = "\n- 用例：跑一遍 → 成功\n\n## 真实环境验收\n不需要：测试用的说明\n\n用户原话：「跑通就行」\n"
 
 
 def clean_env(agy_home, path_prefix=(), extra=None):

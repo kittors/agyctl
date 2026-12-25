@@ -195,6 +195,8 @@ def brief_gaps(state, batch):
         miss.append(f"「{LIVE}验收」一节")
     if goal.open_items(state) and goal.targets(text) is None:
         miss.append("「对应总清单：<序号>」（不在总清单里的写「无」）")
+    if not goal.items(state) and not goal.told(state, batch):
+        miss.append("「用户原话」一节（一字不改；要分几批做的写进 goal.md）")
     return miss
 
 
@@ -368,7 +370,9 @@ def prompt(state, batch, code, runs, root, base="", mode="full"):
     if not chk.get("ok"):
         chk = {}
     if chk and not chk.get("changed_files") and not chk.get("uncommitted"):
-        return ""  # 没有改动，比如只是调查
+        if not goal.is_accept(batch):
+            return ""  # 没有改动，比如只是调查
+        mode = "evidence"  # 总验收一处都不用改也要有证据
     brief_path = os.path.join(state, batch + ".md")
     steps = load_steps(os.path.join(runs, code + ".steps"))
     brief, report = _read(brief_path), report_of(_load(os.path.join(state, batch + ".json")))
@@ -412,6 +416,10 @@ def main(argv):
             miss = brief_gaps(argv[1], b)
             if miss:
                 print(f"{os.path.join(argv[1], b + '.md')} 缺：{'、'.join(miss)}")
+        path = os.path.join(argv[1], "goal.md")
+        miss = [] if _before_upgrade(path) else goal.gaps(argv[1])
+        if miss:
+            print(f"{path} 缺：\n" + "\n".join("- " + x for x in miss))
         return 0
     if len(argv) == 4 and argv[0] == "merge":
         print(merge(argv[1], argv[2], int(argv[3]) if argv[3].lstrip("-").isdigit() else 1))

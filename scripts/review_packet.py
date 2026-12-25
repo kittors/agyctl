@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
+import goal  # noqa: E402
 import rework  # noqa: E402
 import selfcheck  # noqa: E402
 
@@ -204,6 +205,23 @@ def ask_block(state, batch):
         "只查它有没有绕过去偷偷做了，以及不受影响的部分做完没有。\n\n" + text)
 
 
+def said_block(state, batch):
+    """用户原话：总清单和说明都是转述，漏了、偏了只有对着原话才看得出来。"""
+    text = goal.said(state, batch)
+    return text and "\n---\n## 用户原话（这一批要做到的）\n说明是照它写的，和它对不上的以原话为准。\n\n" + text
+
+
+ACCEPT = """
+---
+## 这一批是成品总验收
+以前的代码各批都审过，不用重审。你替用户把交付前最后一关，和上面的判定规则不一样的以这里为准：
+- 逐句对照用户原话，看证据和截图判断：用户拿到手，是不是他说的那样。清单打了勾但和原话对不上的，算类别 1。
+- 证据要是这次从头用一遍留下的。拿前面批次的、模拟数据充数，或者只跑了测试没真的用，算类别 4。
+- 看拼起来才有的问题：入口找不找得到，前后说法和样子一不一致，一处改了别处跟没跟着变。
+- 用户看得见、用得到的小毛病，这次也写进「必须改」，算类别 1：交付前只剩这一次机会。看不见的写进建议，标 `[看不见]`。
+- 汇报里的「没测」：确实要真机、真实账号、付费服务的不判返工，在「需要老板看」里照写一条 `- 没测：…`；现在的条件能测却没测的，算类别 4。"""
+
+
 def lack_block(a):
     """脚本拿用例、步骤记录和文件核对过，补过一次还缺的证据。"""
     if a.rereview or not a.code:
@@ -216,6 +234,8 @@ def build(a):
     brief, report = read_limited(a.brief, 20000), read_limited(a.out, 20000)
     parts = [read_limited(os.path.join(a.skill, "references", "review-rules.md"), 12000)]
     parts.append(f"\n---\n## 审核档位\n{a.tier}（{a.tier_reason}）")
+    if goal.is_accept(rework.batch_of(a.state, a.batch)):
+        parts.append(ACCEPT)
     if a.rereview:
         prev_must = "\n".join(rework.must_fix(a.prev_review)) or "（见上一轮审核文件）"
         parts.append(
@@ -227,6 +247,7 @@ def build(a):
             "### 上一轮必须改\n" + prev_must
         )
     parts.append(f"\n---\n## 批次说明\n路径：{a.brief}\n\n{brief}")
+    parts.append(said_block(a.state, a.batch))
     parts.append(cuts_block(a.state, a.batch))
     parts.append(ask_block(a.state, a.batch))
     parts.append(f"\n---\n## 干活汇报\n路径：{a.out}\n\n{report}")

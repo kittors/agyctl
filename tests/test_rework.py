@@ -264,12 +264,27 @@ class ReworkTest(unittest.TestCase):
         self.assertIn("### a-1\n- 头像大 4 像素（a.tsx:3）\n  位置：右上角\n- 悬停色偏暗\n\n### b-1\n- 间距不齐\n", text)
         self.assertNotIn("核对过", text)
         self.assertIn("攒了 3 条小毛病", rework.passed(self.state, "b-1"))
-        # 总清单全做完就封口：再冒出来的留到下一版
+        # 用户看不见的留到下一版，看得见的交付前改
+        rework.minor(self.state, "b-1", review("- [看不见] 函数可以拆小", "  位置：a.ts:9", "- [看得见] 图标偏一点", "  位置：左上角"))
+        self.assertIn("- [看得见] 图标偏一点\n  位置：左上角", self._text("minor.md"))
+        self.assertNotIn("拆小", self._text("minor.md"))
+        self.assertIn("- [看不见] 函数可以拆小\n  位置：a.ts:9\n", self._text("next.md"))
+        self.assertNotIn("图标", self._text("next.md"))
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
-            f.write("# 目标\n- [x] 1. 甲\n")
-        rework.minor(self.state, "b-1", review("- 图标偏一点"))
-        self.assertNotIn("图标偏一点", self._text("minor.md"))
-        self.assertIn("- 图标偏一点", self._text("next.md"))
+            f.write("# 目标\n- [ ] 1. 甲\n")
+        self.assertEqual(rework.passed(self.state, "b-1"), "", "有总清单的脚本自己收尾，不叫老板派")
+
+    def test_whole_check_gets_one_fix_and_no_cleanup_batch(self):
+        """总验收最多两轮：用一遍，改一次再验；还差的照实说，不再另排清理批。"""
+        name = "a-final-check"
+        self._briefs(name, name + "-fix1")
+        rev = self._review(name, "- [类别 1] 按钮偏了")
+        self.assertEqual(rework.next_step(self.state, 3, 4, name, rev), "fix")
+        rework.log(self.state, "agy", name + "-fix1", "0", "1", "a2")
+        self.assertTrue(rework.next_step(self.state, 3, 4, name, rev).startswith("stop"))
+        self.assertTrue(rework.settle(self.state, name, "", rev).startswith("leave"))
+        self.assertTrue(rework.settle(self.state, name, "", self._review(name, "- [类别 3] 草稿丢了")).startswith("stop"))
+        self.assertEqual(rework.next_step(self.state, 0, 4, "b-final-check", rev), "stop", "用户关了自动返工的不改")
 
     def test_cuts_are_listed_in_order_and_never_cut_again(self):
         self._briefs("a", "a-cut10", "a-cut2", "a-cut3", "a-cut2-cut2", "a-cutter", "ab-cut2", "a-cont")
