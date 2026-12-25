@@ -325,7 +325,7 @@ These are the ones you're most likely to change:
 | `planner-model`, `reviewer-model`, `worker-model` | `auto` | The model for that role |
 | `planner-effort`, `reviewer-effort`, `worker-effort` | `auto` | The reasoning effort for that role |
 | `worker-mode` | `smart` | How the worker's model is picked: `smart` goes by each batch's difficulty, `helium` or `neon` uses only that one, `single` uses `worker-model` |
-| `hard-model`, `normal-model`, `easy-model` | `auto` | The model for each tier in `smart` mode: Neon xhigh, Neon high and Helium high by default |
+| `hard-model`, `normal-model`, `easy-model` | `auto` | The model for each tier in `smart` mode: Neon high, Neon high and Helium high by default |
 | `mode` | `balanced` | How much of the machine tasks may use: `gentle`, `balanced` or `extreme` |
 | `self-check` | `on` | The worker goes over its own work once before review; `off` skips this |
 | `fix-rounds` | `1` | Rework rounds before what's left moves to the next batch; `0` turns automatic rework off |
@@ -334,7 +334,7 @@ These are the ones you're most likely to change:
 
 ### Which model does the work
 
-The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. For the same tokens, Neon used about 2.4 times the quota of Helium when we measured it.
+The boss rates each batch when it writes the brief, and the rating picks the model and reasoning effort. Hard and normal batches go to Neon, the stronger model. Easy ones, such as copy, docs and renames, go to Helium, which is cheaper. An easy batch that fails review is reworked by Neon. When your Gemini quota runs low, new batches that don't touch the interface switch to Helium at xhigh, and the result says so. For the same tokens, Neon used about 2.4 times the quota of Helium when we measured it.
 
 ```bash
 agyctl set worker-mode helium

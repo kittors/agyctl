@@ -84,7 +84,7 @@
 
 ## 省钱的规矩（不用你管，了解即可）
 
-- **谁贵谁便宜。** 老板会话贵，编排和审核按需调用（默认用 `agy` 里的 `gemini-4-carbon-high`），干活按难度分：大部分用 `gemini-4-neon`，简单的用更省的 `gemini-helium`（`worker-mode` 可以改成全用一个）。所以老板会话不写代码、不逐个读 diff，只写说明、跑命令、看结论；编排一个问题只问一次。
+- **谁贵谁便宜。** 老板会话贵，编排和审核按需调用（默认用 `agy` 里的 `gemini-4-carbon-high`），干活按难度分：大部分用 `gemini-4-neon`，简单的用更省的 `gemini-helium`（`worker-mode` 可以改成全用一个）；额度紧时，新开工的非界面批自动改用 `gemini-helium-xhigh`。所以老板会话不写代码、不逐个读 diff，只写说明、跑命令、看结论；编排一个问题只问一次。
 - **会话接着用。** 同一个任务的各批接着同一个 agy 会话。新开一次约 3 万 token，紧接着续接通常只要几千；隔得越久越容易丢缓存（见 `references/commands.md` 的实测），丢了就要把整个上下文重付一遍，换了任务又隔得久的不如新开。
 - **并行和排队。** 不同会话、不同项目各跑各的；同一个工作目录同一时间只跑一个 agy。编译、测试、构建、安装这类重活按本机余量排队放行，能并行就并行，内存紧时先等；`agy-heavy --solo` 只在「测的就是时间」（帧耗时、性能对比）时用，截图、Playwright、E2E、起本地服务、伪终端测试都不用。agy 不用自带的子代理，要并行只用分身。
 - **查账。** `/agy status` 里有本组每次运行的 token，`/agy list` 有各组合计。
@@ -204,7 +204,7 @@
   - `planner` / `AGY_PLANNER` / `agy`（`boss|agy|codex|claude`）；`planner-model` / `AGY_PLANNER_MODEL` / `auto`；`planner-effort` / `AGY_PLANNER_EFFORT` / `auto`
   - `reviewer` / `AGY_REVIEWER` / `agy`（`boss|agy|codex|claude`）；`reviewer-model` / `AGY_REVIEWER_MODEL` / `auto`；`reviewer-effort` / `AGY_REVIEWER_EFFORT` / `auto`；`review-fast-model` / `AGY_REVIEW_FAST_MODEL` / `auto`（agy 下同干活模型系列 `high`，其他工具沿用审核的模型和强度）
   - `worker` / `AGY_WORKER` / `agy`（`agy`）；`worker-model` / `AGY_WORKER_MODEL` / `auto`；`worker-effort` / `AGY_WORKER_EFFORT` / `auto`
-  - `worker-mode` / `AGY_WORKER_MODE` / `smart`（`smart|helium|neon|single`）；`hard-model` / `AGY_HARD_MODEL` / `auto`（`gemini-4-neon-xhigh`）；`normal-model` / `AGY_NORMAL_MODEL` / `auto`（`gemini-4-neon-high`）；`easy-model` / `AGY_EASY_MODEL` / `auto`（`gemini-helium-high`）
+  - `worker-mode` / `AGY_WORKER_MODE` / `smart`（`smart|helium|neon|single`）；`hard-model` / `AGY_HARD_MODEL` / `auto`（`gemini-4-neon-high`）；`normal-model` / `AGY_NORMAL_MODEL` / `auto`（`gemini-4-neon-high`）；`easy-model` / `AGY_EASY_MODEL` / `auto`（`gemini-helium-high`）
   - 模型 `auto`：agy 的编排和审核用 `gemini-4-carbon-high`，干活看 `worker-mode`；claude/codex 不传模型参数。强度 `auto`：agy 跟模型后缀，claude 用 `xhigh`，codex 不传。换工具时，该角色的模型和强度自动回到 `auto`。
 - **并发：**
   - `mode` / `AGY_MODE` / `balanced`：自适应并发档位（整机；仅认英文 `gentle`/`balanced`/`extreme`）

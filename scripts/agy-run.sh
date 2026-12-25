@@ -18,13 +18,13 @@
 set -u
 SKILL=${0:A:h:h}
 source "$SKILL/scripts/lib.zsh"
-# 定这一批用什么模型和强度（见 tier.py），设好 MODEL、EFFORT、TIER。$2 是返工的走法，首批不传
+# 定这一批用什么模型和强度（见 tier.py），设好 MODEL、EFFORT、TIER，为省额度换了模型的原因放 SAVED。$2 是返工的走法，首批不传
 pick_model() {
   local out parent=()
   [[ ${AGY_ROLE:-lead} == worker && -n ${AGY_PARENT:-} ]] && parent=(--parent "$RUNS/$AGY_PARENT.rec")
-  out=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/tier.py" pick "$STATE" "$1" --root "$ROOT" --step "${2:-}" "${parent[@]}") || return 1
+  out=$(use_own_login; AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/tier.py" pick "$STATE" "$1" --root "$ROOT" --step "${2:-}" "${parent[@]}") || return 1
   local lines=("${(@f)out}")
-  MODEL=${lines[1]:-} EFFORT=${lines[2]:-} TIER=${lines[3]:-}
+  MODEL=${lines[1]:-} EFFORT=${lines[2]:-} TIER=${lines[3]:-} SAVED=${lines[4]:-}
 }
 if [[ -n ${AGY_INNER:-} ]]; then
   # 脱离出去单独运行的后一半（见下面「负责人」）：变量由前一半准备好
@@ -122,7 +122,7 @@ B=${BATCHES[1]}
 REMAIN_INIT=("${BATCHES[@]:1}")
 BRIEF=$STATE/$B.md
 
-MODEL="" EFFORT="" TIER=""
+MODEL="" EFFORT="" TIER="" SAVED=""
 pick_model "$B" || { print -r -- "解析干活角色设置失败"; exit 2 }
 _m=$(AGY_HOME=$AGY_HOME python3 -I "$SKILL/scripts/tier.py" check "$STATE" "${BATCHES[@]}")
 [[ -n $_m ]] && { print -r -- "$_m"; exit 2 }
@@ -132,7 +132,7 @@ if [[ -n $RESUME && -s $STATE/.conv-$RESUME ]]; then
   _m=$(<"$STATE/.conv-$RESUME")
   if [[ $_m != "$MODEL $EFFORT" ]]; then
     if (( HAS_ANSWER )) || [[ $RESUME_ARG == $RESUME || $B == $RESUME_ARG-* ]]; then
-      MODEL=${_m%% *} EFFORT=${_m#* }
+      MODEL=${_m%% *} EFFORT=${_m#* } SAVED=""
     else
       print -r -- "这一批用 $MODEL，和 $RESUME_ARG 的会话（$_m）不一样，新开会话做"
       RESUME=""
@@ -218,7 +218,7 @@ unset AGY_NEW_CODE
 PROJ=${$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null):h:t}
 if [[ -z $PROJ ]]; then PROJ=${ROOT:t}; elif [[ $PROJ != ${ROOT:t} ]]; then PROJ=$PROJ/${ROOT:t}; fi
 for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" "parent=${AGY_PARENT:-}" \
-  "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "resume=$RESUME" \
+  "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "saved=$SAVED" "resume=$RESUME" \
   "title=$TITLE" "base=$BASE_REV"; do
   print -r -- "$kv" >> "$RUNS/$CODE.rec"
 done
@@ -234,7 +234,7 @@ print -r -- "agy 编号 $CODE（组 $GLABEL$VW）"
 if [[ $ROLE == worker ]]; then
   rec pid $$
 else
-  hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIER TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
+  hand_off "${0:A}" ROOT STATE B BATCHES IS_MULTI RESUME ANSWER MODEL EFFORT TIER SAVED TIMEOUT RULES RULES_SUM ROLE WNOTE ADD \
     CODE GROUP NO_REVIEW REVIEWER_TOOL FIX_ROUNDS FIX_TOTAL BOSS_CONTEXT WORKER_CONTEXT WORKER_BUDGET SELF_CHECK TITLE BASE_REV CLIENT BY VIA HOST PROJ
 fi
 fi
@@ -359,7 +359,7 @@ print(json.dumps(best))
 PY
 }
 
-warn=""
+warn=${SAVED:-}
 
 # 限流退避期先等（在拿目录锁之前，避免占着目录挡住别人）
 while true; do
@@ -745,7 +745,7 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
     print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
     for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
       "batch=$ORIG_B" "title=$TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
-      "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "resume=$CUR_CONV" "conv=$CUR_CONV" \
+      "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "saved=$SAVED" "resume=$CUR_CONV" "conv=$CUR_CONV" \
       "base=$BASE_REV" "pid=$$" "out=$OUT_FILE"; do
       print -r -- "$kv" >> "$RUNS/$NEXT_B_CODE.rec"
     done
@@ -763,7 +763,7 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
     CUR_B=$ORIG_B
     FIRST_USE_RESUME=$CUR_CONV
     FIRST_USE_ANSWER=""
-    warn=""
+    warn=$SAVED
   fi
 
   # 旧的提问和已用过的回答归档，免得和这次混在一起
@@ -1298,6 +1298,8 @@ def summarize(it):
                 for line in f:
                     if line.startswith("tokens="):
                         tok_s = line.split("=", 1)[1].strip()
+                    elif line.startswith("saved=") and line.strip() != "saved=":
+                        it["saved"] = "；" + line.split("=", 1)[1].strip()
                     elif line.startswith("review_suggestions="):
                         sv = line.split("=", 1)[1].strip()
                         if sv.isdigit():
@@ -1394,6 +1396,7 @@ if len(items) > 1 and all(x["orig_b"].startswith(first + "-") and rework.derived
 for it in items[:-1]:
     info = summarize(it)
     sug_s = f"；另有 {info['sug']} 条建议" if info["sug"] > 0 else ""
+    sug_s += it.get("saved", "")
     lines.append(f"[{it['orig_b']}] {it['orig_code']} {info['label']}（返工 {it['rounds']} 轮，{info['dur']}，token={info['tok']}）{sug_s}")
     lines.append(f"  变化：{info['change']}")
     lines.append(f"  测试：{info['tests'][:70]}")
@@ -1404,6 +1407,7 @@ if items:
     last = items[-1]
     info = summarize(last)
     sug_s = f"；另有 {info['sug']} 条建议" if info["sug"] > 0 else ""
+    sug_s += last.get("saved", "")
     lines.append(f"[{last['orig_b']}] 结果：{info['label']}（返工 {last['rounds']} 轮）{sug_s}")
     lines.append(f"用时与 token：{info['dur']}，合计 token={info['tok']}（链：{' -> '.join(last['codes'])}）")
     lines.append(f"改了几个文件：{info['changed']}")

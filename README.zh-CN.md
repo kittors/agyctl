@@ -308,7 +308,7 @@ agyctl unset reviewer
 | `planner-model`、`reviewer-model`、`worker-model` | `auto` | 这个角色用的模型 |
 | `planner-effort`、`reviewer-effort`、`worker-effort` | `auto` | 这个角色的推理强度 |
 | `worker-mode` | `smart` | 干活怎么选模型：`smart` 按每批的难度选，`helium`、`neon` 只用这一个，`single` 用 `worker-model` 指定的 |
-| `hard-model`、`normal-model`、`easy-model` | `auto` | `smart` 时三档各用哪个：默认 neon xhigh、neon high、helium high |
+| `hard-model`、`normal-model`、`easy-model` | `auto` | `smart` 时三档各用哪个：默认 neon high、neon high、helium high |
 | `mode` | `balanced` | 任务最多占用多少机器资源：`gentle`、`balanced` 或 `extreme` |
 | `self-check` | `on` | 干活的送审前自查一遍；`off` 不查 |
 | `fix-rounds` | `1` | 自动返工几轮，还没好的带进下一批；`0` 表示不自动返工 |
@@ -317,7 +317,7 @@ agyctl unset reviewer
 
 ### 干活用哪个模型
 
-老板写说明时给每批定一个难度，脚本按难度选模型和推理强度。难的和普通的用更强的 Neon，简单的（改文案、写文档、改名）用更省的 Helium。简单的被退回，返工时自动换成 Neon。实测同样的 token，Neon 扣的额度大约是 Helium 的 2.4 倍。
+老板写说明时给每批定一个难度，脚本按难度选模型和推理强度。难的和普通的用更强的 Neon，简单的（改文案、写文档、改名）用更省的 Helium。简单的被退回，返工时自动换成 Neon。Gemini 额度快不够时，新开工的、不动界面的批会自动改用 Helium xhigh，结论里会写明。实测同样的 token，Neon 扣的额度大约是 Helium 的 2.4 倍。
 
 ```bash
 agyctl set worker-mode helium

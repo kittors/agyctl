@@ -1,7 +1,9 @@
 """每一批用哪个模型：难度分档、单批点名、单一模式、返工升档。"""
 import os
 import sys
+import time
 import unittest
+from unittest import mock
 
 from tests import helpers
 
@@ -18,6 +20,11 @@ class TierTest(unittest.TestCase):
         self.state = helpers.make_temp_dir("agy-tier-state-")
         self.addCleanup(helpers.rmtree_safe, self.home)
         self.addCleanup(helpers.rmtree_safe, self.state)
+        self.left = {}
+        for p in (mock.patch.object(tier, "_quota", lambda: self.left), mock.patch.dict(os.environ)):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("AGY_QUOTA_CHECK", None)
 
     def _brief(self, name, head=""):
         with open(os.path.join(self.state, name + ".md"), "w", encoding="utf-8") as f:
@@ -25,11 +32,11 @@ class TierTest(unittest.TestCase):
 
     def _pick(self, batch, step="", parent="", **env):
         info = settings.resolve_role("worker", env=env, home=self.home)
-        return tier.pick(self.state, batch, info, step, parent)
+        return tier.pick(self.state, batch, info, step, parent)[:3]
 
     def test_difficulty_picks_model_and_effort(self):
         for head, want in (
-            ("难度：难", (NEON + "-xhigh", "xhigh", "hard")),
+            ("难度：难", (NEON + "-high", "high", "hard")),
             ("> **难度**：普通（两个页面）", (NEON + "-high", "high", "normal")),
             ("- 难度: 简单，只改文案", (HELIUM + "-high", "high", "easy")),
             ("Difficulty: easy", (HELIUM + "-high", "high", "easy")),
@@ -82,6 +89,38 @@ class TierTest(unittest.TestCase):
         self.assertEqual(self._pick("a-w1", parent=rec), (NEON + "-xhigh", "xhigh", "hard"))
         self._brief("a-w1", "难度：简单")
         self.assertEqual(self._pick("a-w1", parent=rec)[2], "easy")
+
+    def test_what_counts_as_low_quota(self):
+        now, day = 1_000_000, 86400
+        for left, low in (
+            ({}, False),  # 查不到当作不紧
+            ({"gemini-weekly": (0.68, now + 2.6 * day), "gemini-5h": (0.66, now + 9000)}, False),
+            ({"gemini-weekly": (0.6, now + 6 * day)}, False),  # 用得快，但还剩一大半
+            ({"gemini-weekly": (0.3, now + 1 * day)}, False),  # 剩得少，但马上重置
+            ({"gemini-weekly": (0.3, now + 3 * day)}, True),
+            ({"gemini-5h": (0.19, now + 600)}, True),
+            ({"3p-weekly": (0.0, now + 3 * day)}, False),
+        ):
+            with self.subTest(left=left):
+                self.assertEqual(bool(tier.tight(left, now)), low)
+
+    def test_low_quota_only_moves_new_batches_without_screens(self):
+        self.left = {"gemini-5h": (0.1, time.time() + 3600)}
+        saver = (HELIUM + "-xhigh", "xhigh")
+        self._brief("a", "难度：难")
+        self.assertEqual(self._pick("a"), (*saver, "hard"))
+        for name, step in (("a", "fix"), ("a", "replan"), ("a-rest", ""), ("a-fix2", "")):
+            self._brief(name, "难度：难")
+            self.assertEqual(self._pick(name, step)[0], NEON + "-high", (name, step))
+        self.assertEqual(self._pick("a", AGY_WORKER_MODE="neon")[0], NEON + "-high")
+        for body, want in (("- 目录：shots/a/", NEON + "-high"), ("- 不需要：没动界面", saver[0])):
+            with open(os.path.join(self.state, "ui.md"), "w", encoding="utf-8") as f:
+                f.write(f"# ui\n难度：普通\n\n## 截图（有界面改动才写）\n{body}\n\n## 文档\n")
+            self.assertEqual(self._pick("ui")[0], want)
+        self._brief("n", "干活模型：neon high")
+        self.assertEqual(self._pick("n")[2], "named")
+        with mock.patch.dict(os.environ, {"AGY_QUOTA_CHECK": "off"}):
+            self.assertEqual(self._pick("a")[0], NEON + "-high")
 
     def test_choosing_a_worker_model_turns_smart_mode_off(self):
         ok = {"agy_model": lambda: (["gemini-4-carbon-high"], "")}

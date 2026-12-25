@@ -307,7 +307,7 @@ MESSAGES = {
         "Smart: the boss rates each batch and the tier picks the model and effort. Helium / Neon: one model for everything. Single: whatever Worker model says",
         "智能协同：老板给每批定难度，按档选模型和等级；只用 Helium、只用 Neon：全用这一个；自选一个：全用「干活模型」指定的",
     ),
-    "set.desc.hard-model": ("Smart mode: UI interaction, concurrency, permissions, front and back end together, and work that failed review twice", "智能协同时：界面交互、并发、权限、前后端一起改的，还有两次没过审的"),
+    "set.desc.hard-model": ("Smart mode: UI interaction, concurrency, permissions, front and back end together, and work that rework did not fix", "智能协同时：界面交互、并发、权限、前后端一起改的，还有返工没好的"),
     "set.desc.normal-model": ("Smart mode: most batches, and any batch without a rating", "智能协同时：大部分活，没写难度的也算"),
     "set.desc.easy-model": ("Smart mode: copy, docs, renames, running checks; also code lookups and fast agy reviews", "智能协同时：改文案、写文档、改名、跑检查，还有查代码和 agy 快审"),
     "set.desc.lang": ("Display language (auto|en|zh)", "界面显示语言（跟随系统/英文/中文）"),

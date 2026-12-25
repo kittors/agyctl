@@ -44,7 +44,7 @@ FAMILIES = {  # 简称 → (模型, 不写等级时用哪个)
     "carbon": ("gemini-4-carbon", "high"),
     "hydrogen": ("gemini-4-hydrogen", "high"),
 }
-TIERS = {"hard": "gemini-4-neon-xhigh", "normal": "gemini-4-neon-high", "easy": "gemini-helium-high"}
+TIERS = {"hard": "gemini-4-neon-high", "normal": "gemini-4-neon-high", "easy": "gemini-helium-high"}
 CLAUDE_EFFORT_VALUES = ("low", "medium", "high", "xhigh", "max")
 AGY_EFFORT_SUFFIXES = ("xhigh", "high", "medium", "low", "max", "none")
 

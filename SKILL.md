@@ -14,11 +14,11 @@ description: 按「老板、编排、审核、干活」四个角色协作，审�
 | 老板（`boss`） | `auto`（跟随当前会话） | 定目标、写说明、看结论与「需要老板看」的几条、和用户沟通、推送发版 | 不写代码、不逐个读 diff、不跑测试、不开子代理 |
 | 编排（`planner`） | `agy` / `gemini-4-carbon-high` / `high` | 难任务出方案，并直接生成可派的 `<名>-1.md`、`<名>-2.md` | 不改文件 |
 | 审核（`reviewer`） | `agy` / `gemini-4-carbon-high` / `high` | 干净只读会话对照验收标准、`check.py` 结果、diff 和截图，出「通过 / 返工 / 问老板」 | 不改仓库、不挑无关毛病 |
-| 干活（`worker`） | `agy` / 智能协同：难的 `gemini-4-neon-xhigh`，普通的 `gemini-4-neon-high`，简单的 `gemini-helium-high` | 开发、测试、调试、截图、改文档、构建；大活拆给分身并行再合并 | 不用自带子代理、不推送发版（脚本拦截 `git push`） |
+| 干活（`worker`） | `agy` / 智能协同：难的和普通的 `gemini-4-neon-high`，简单的 `gemini-helium-high` | 开发、测试、调试、截图、改文档、构建；大活拆给分身并行再合并 | 不用自带子代理、不推送发版（脚本拦截 `git push`） |
 
 模型和强度默认为 `auto`（agy 按上表自动解析，强度跟后缀；claude/codex 不传模型，claude 强度默认 `xhigh`，codex 不传）。设置改了即生效，换工具时该角色模型和强度自动回 `auto`。
 
-**干活用哪个模型看 `worker-mode`：** `smart`（默认，按每批说明写的难度选）、`helium` 或 `neon`（全用这一个）、`single`（全用 `worker-model`、`worker-effort` 指定的）。三档各用什么由 `hard-model`、`normal-model`、`easy-model` 改；某一批要单独指定，在说明开头写「干活模型：neon xhigh」。用户说「只用 helium」「全用 neon」「按难度分」时，直接改 `worker-mode`。
+**干活用哪个模型看 `worker-mode`：** `smart`（默认，按每批说明写的难度选）、`helium` 或 `neon`（全用这一个）、`single`（全用 `worker-model`、`worker-effort` 指定的）。三档各用什么由 `hard-model`、`normal-model`、`easy-model` 改；某一批要单独指定，在说明开头写「干活模型：neon xhigh」。智能协同时 Gemini 额度紧，新开工的非界面批自动改用 `gemini-helium-xhigh`，结论里会写原因。用户说「只用 helium」「全用 neon」「按难度分」时，直接改 `worker-mode`。
 
 ## 四步流程
 

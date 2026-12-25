@@ -273,7 +273,7 @@ class DesignAlignmentTest(unittest.TestCase):
         tui.render(st_full, g_full)
         full_txt = g_full.text()
         self.assertIn("只用 Helium", full_txt)
-        self.assertIn("gemini-4-neon-xhigh", full_txt)
+        self.assertIn("gemini-4-neon-high", full_txt)
         self.assertIn("快审模型", full_txt)
         self.assertIn("gemini-helium-high", full_txt)
         self.assertIn("干活上下文封顶", full_txt)

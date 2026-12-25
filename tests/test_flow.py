@@ -35,6 +35,10 @@ if args and args[0] == "models":
         print(m + "\\t" + m)
     sys.exit(0)
 
+if args and args[0] == "usage":
+    print(json.dumps({{"command": {{"data": {{"groups": [{{"buckets": [{{"id": "gemini-5h", "remaining_fraction": 0.1, "reset_time": "2099-01-01T00:00:00Z"}}]}}]}}}}}}))
+    sys.exit(0)
+
 prompt = args[args.index("-p") + 1] if "-p" in args and args.index("-p") + 1 < len(args) else ""
 rec = {json.dumps(rec_file)}
 role_kind = "review" if "你是只读的独立审核员" in prompt else ("plan" if "你是只读的技术方案顾问" in prompt else "work")
@@ -509,22 +513,32 @@ class FlowTest(unittest.TestCase):
 
     def test_each_batch_uses_the_model_its_difficulty_asks_for(self):
         """连续派批：模型没变接着同一会话，变了就新开；点名的照点名的；登记里记着是哪一档。"""
-        for name, head in (("t-1", "难度：难"), ("t-2", "难度：难"), ("t-3", "难度：简单"), ("t-4", ""), ("t-5", "干活模型：neon medium")):
+        for name, head in (("t-1", "难度：难"), ("t-2", "难度：普通"), ("t-3", "难度：简单"), ("t-4", ""), ("t-5", "干活模型：neon medium")):
             self._write_brief(name, f"# {name}\n{head}\n\n## 本批任务：测试功能\n\n完成小改动并提交。\n")
         r = self._run_batches("t-1", "t-2", "t-3", "t-4", "t-5", FAKE_WORK_COMMIT="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._models(), [
-            ("gemini-4-neon-xhigh", False), ("gemini-4-neon-xhigh", True), ("gemini-helium-high", False),
+            ("gemini-4-neon-high", False), ("gemini-4-neon-high", True), ("gemini-helium-high", False),
             ("gemini-4-neon-high", False), ("gemini-4-neon-medium", False)])
         recs = [session.load(os.path.join(self.home, "runs", f)) for f in os.listdir(os.path.join(self.home, "runs")) if f.endswith(".rec")]
         self.assertEqual({d["batch"]: d["tier"] for d in recs if d.get("kind") == "agy"},
-                         {"t-1": "hard", "t-2": "hard", "t-3": "easy", "t-4": "normal", "t-5": "named"})
+                         {"t-1": "hard", "t-2": "normal", "t-3": "easy", "t-4": "normal", "t-5": "named"})
 
     def test_easy_batch_sent_back_is_redone_by_a_stronger_model(self):
         self._write_brief("e-1", "# e-1\n难度：简单\n\n## 本批任务：测试功能\n\n改一处文案。\n")
         r = self._run_batches("e-1", FAKE_WORK_COMMIT="1", FAKE_REVIEW_MODE="rework_once")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._models(), [("gemini-helium-high", False), ("gemini-4-neon-high", False)])
+
+    def test_low_quota_moves_new_logic_batches_to_the_cheaper_model(self):
+        """额度紧：新开工的逻辑批用 helium，界面批照旧，被退回的由 neon 返工；结论里写明为什么换。"""
+        self._write_brief("q-1")
+        self._write_brief("q-2", "## 本批任务：改按钮\n\n换样式。\n\n## 截图\n- 目录：shots/q-2/\n")
+        r = self._run_batches("q-1", "q-2", FAKE_WORK_COMMIT="1", FAKE_REVIEW_MODE="rework_once", AGY_QUOTA_CHECK="on")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([m for m, _ in self._models()][:2], ["gemini-helium-xhigh", "gemini-4-neon-high"])
+        self.assertEqual(self._models()[-1], ("gemini-4-neon-high", True))
+        self.assertIn("5 小时额度剩 10%，这批改用 gemini-helium-xhigh", r.stdout)
 
     def test_single_mode_uses_one_model_for_everything(self):
         for name, head in (("s-1", "难度：难"), ("s-2", "难度：简单")):
