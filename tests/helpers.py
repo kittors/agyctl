@@ -1,4 +1,6 @@
 """测试公共辅助：干净环境、临时 git 仓库、假 agy/codex 可执行文件、进程清理。"""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -10,6 +12,8 @@ import tempfile
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 SCRIPTS_BIN = os.path.join(SCRIPTS_DIR, "bin")
+# 要送审的批次说明必须有这两样，不然派活前就被拦下
+CASES = "\n- 用例：跑一遍 → 成功\n\n## 真实环境验收\n不需要：测试用的说明\n"
 
 
 def clean_env(agy_home, path_prefix=(), extra=None):
@@ -36,6 +40,14 @@ def clean_env(agy_home, path_prefix=(), extra=None):
     if extra:
         env.update(extra)
     return env
+
+
+def run_out(func, *args):
+    """跑一个会打印的函数，返回它打印的内容。"""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        func(*args)
+    return buf.getvalue()
 
 
 def make_temp_dir(prefix="agy-test-"):

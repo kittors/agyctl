@@ -90,6 +90,10 @@ if role_kind == "review":
     if mode.startswith("ask_on:"):
         target_b = mode.split(":", 1)[1]
         mode = "ask" if f"/{{target_b}}.md" in prompt else "pass"
+    if mode.startswith("halt_on:"):
+        mode = "halt" if f"/{{mode.split(':', 1)[1]}}.md" in prompt else "pass"
+    if mode == "error_once":
+        mode = "empty" if n == 1 else "pass"
     if mode == "error":
         sys.stderr.write("boom internal error\\n")
         sys.exit(1)
@@ -122,8 +126,13 @@ if role_kind == "review":
         resp = "结论：返工\\n1. 格式写乱没有节标题\\n"
     elif mode == "ask":
         resp = "结论：问老板\\n必须改：\\n- 无\\n需要老板看：\\n- 请确认方案\\n"
+    elif mode == "halt":
+        resp = "结论：问老板\\n必须改：\\n- 无\\n需要老板看：\\n- 后面先停：接口要换，照现在的往下做会白做\\n"
+    elif mode == "severe_until_rest":
+        resp = ("结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n" if "-rest.md" in prompt else
+                "结论：返工\\n必须改：\\n- [类别3][验收 1] 重启后草稿丢了（app.txt:1）\\n  - 原因：没落盘\\n需要老板看：\\n- 无\\n")
     elif mode == "suggest_only_rework":
-        sugs = "\\n".join(f"- 建议 {{i}}" for i in range(1, 8))
+        sugs = "\\n".join(f"- 建议 {{i}}" for i in range(1, 13))
         resp = "结论：返工\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n" + sugs + "\\n"
     elif mode == "rework_once":
         if n == 1:
@@ -240,12 +249,24 @@ if os.environ.get("FAKE_WORK_COMMIT") and os.path.exists(os.path.join(os.getcwd(
         tf.write(f"work-{{n}}\\n")
     subprocess.run(["git", "-C", os.getcwd(), "add", "app.txt"], check=False)
     subprocess.run(["git", "-C", os.getcwd(), "commit", "-q", "-m", f"work round {{n}}"], check=False)
+cut_n = int(os.environ.get("FAKE_WORK_CUTS", "0"))
+state_d, batch_n = os.environ.get("AGY_STATE_DIR", ""), os.environ.get("AGY_BATCH", "")
+for ci in range(2, 2 + cut_n if n == 1 else 0):
+    with open(os.path.join(state_d, f"{{batch_n}}-cut{{ci}}.md"), "w", encoding="utf-8") as cf:
+        cf.write(f"# 第 {{ci}} 段\\n\\n## 本批任务\\n做第 {{ci}} 段。\\n")
+ask_mode = os.environ.get("FAKE_WORK_ASK", "")
+own_call = prompt.startswith("没有人在等着回答")
+if ask_mode and (own_call and ask_mode != "soft" or not own_call and n == 1):
+    with open(os.path.join(state_d, batch_n + ".ask.md"), "w", encoding="utf-8") as af:
+        af.write("要不要删掉旧数据？建议删。\\n" + (f"挡住：{{ask_mode}}\\n" if ask_mode not in ("soft", "hard") else ""))
 shot_note = os.environ.get("FAKE_WORK_SHOT", "")
+no_proof = os.environ.get("FAKE_WORK_NO_PROOF") and not prompt.startswith("交活前")
 resp = (
     f"用户现在能看到第 {{n}} 轮修改后的内容。\\n"
     f"Ran 3 tests in 0.01s OK\\n"
     + (f"截图：{{shot_note}}\\n" if shot_note else "")
     + "1. 完成了修改并提交\\n"
+    + ("" if no_proof else "| 要求 | 证据 | 结果 |\\n|---|---|---|\\n| 能用 | app.txt:1 | 达到 |\\n真实环境：起了服务，页面能打开\\n")
 )
 tok_total = 1000 * n
 print(json.dumps({{"event": "result", "result": {{
@@ -388,16 +409,25 @@ class FlowTest(unittest.TestCase):
         helpers.rmtree_safe(self.bin_dir)
 
     def _env(self, extra=None):
-        merged = {"AGY_POLL": "0.1", "AGY_SELF_CHECK": "off"}  # 自查会多调一次 agy，只在专门的用例里打开
+        merged = {"AGY_POLL": "0.1", "AGY_REVIEW_RETRY_WAIT": "0", "AGY_SELF_CHECK": "off"}  # 自查会多调一次 agy，只在专门的用例里打开
         if extra:
             merged.update(extra)
         return helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra=merged)
 
-    def _write_brief(self, name, text="## 本批任务：测试功能\n\n完成小改动并提交。\n"):
+    def _write_brief(self, name, text="## 本批任务：测试功能\n\n完成小改动并提交。\n", cases=True):
         p = os.path.join(self.state, f"{name}.md")
         with open(p, "w", encoding="utf-8") as f:
-            f.write(text)
+            f.write(text if "用例" in text or not cases else text + helpers.CASES)
         return p
+
+    def _text(self, name):
+        with open(os.path.join(self.state, name), encoding="utf-8") as f:
+            return f.read()
+
+    def _already_cleaned(self, batch):
+        """当成已经单独清理过：再没过就交给老板收口。"""
+        with open(os.path.join(self.state, batch + "-rest.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
 
     def test_auto_review_pass(self):
         self._write_brief("b-pass")
@@ -503,9 +533,9 @@ class FlowTest(unittest.TestCase):
                 f.write(f"12-22 10:00\tagy\t{b}\t0\t100\ta1 conv\n")
 
     def test_replans_in_new_session_when_rework_does_not_help(self):
-        """照审核意见改不好：自动重新出方案，开新会话换个做法，过了就算过，中途不叫醒老板。"""
+        """上限设得比返工轮数大，照审核意见又改不好：自动重新出方案，开新会话换个做法，中途不叫醒老板。"""
         self._write_brief("rp", "# 补用法\n\n验收：1. README 写明用法\n")
-        r = self._run_batches("rp", AGY_FIX_ROUNDS="1", FAKE_REVIEW_MODE="rework_until:3")
+        r = self._run_batches("rp", AGY_FIX_ROUNDS="1", AGY_FIX_TOTAL="4", FAKE_REVIEW_MODE="rework_until:3")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("结果：通过（返工 2 轮）", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.state, "leftover.md")))
@@ -541,8 +571,9 @@ class FlowTest(unittest.TestCase):
     def test_rework_limit_leaves_leftover_and_clears_it_later(self):
         """换了做法还不过：记进遗留、打印怎么收口，不等用户；之后那批过了就划掉。"""
         self._write_brief("b-lim")
+        self._already_cleaned("b-lim")
         # 编排设成老板时脚本出不了方案：照样换做法，由干活的自己重新查原因
-        r = self._run_batches("b-lim", AGY_FIX_ROUNDS="1", AGY_PLANNER="boss", FAKE_REVIEW_MODE="rework_always")
+        r = self._run_batches("b-lim", AGY_FIX_TOTAL="4", AGY_PLANNER="boss", FAKE_REVIEW_MODE="rework_always")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         tail = _tail_section(r.stdout)
         self.assertLessEqual(len(tail), 20, "\n".join(tail))
@@ -563,7 +594,7 @@ class FlowTest(unittest.TestCase):
         self.assertNotIn("  - 原因", left)
 
         self._write_brief("b-lim-fix3")
-        r3 = self._run_batches("b-lim-fix3", "--resume", "b-lim-fix2")
+        r3 = self._run_batches("b-lim-fix3", "--resume", "b-lim-fix2", AGY_FIX_TOTAL="4")
         self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
         self.assertIn("结果：通过", r3.stdout)
         self.assertFalse(os.path.exists(leftover))
@@ -573,9 +604,10 @@ class FlowTest(unittest.TestCase):
         for name in ("one-1", "one-1-fix4", "one-2"):
             self._write_brief(name)
         self._write_ledger("one-1", "one-1-fix1", "one-1-fix2", "one-1-fix3")
+        self._already_cleaned("one-1")
 
         # 前面已返工 3 轮，这次是第 4 轮，再被打回就到上限
-        r = self._run_batches("one-1-fix4", FAKE_REVIEW_MODE="rework_always")
+        r = self._run_batches("one-1-fix4", FAKE_REVIEW_MODE="rework_always", AGY_FIX_TOTAL="4")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         tail = _tail_section(r.stdout)
         self.assertLessEqual(len(tail), 20, "\n".join(tail))
@@ -585,7 +617,7 @@ class FlowTest(unittest.TestCase):
 
         self._write_brief("one-1-fix5")
         before = sorted(os.listdir(os.path.join(self.home, "runs")))
-        r_block = self._run_batches("one-1-fix5")
+        r_block = self._run_batches("one-1-fix5", AGY_FIX_TOTAL="4")
         self.assertEqual(r_block.returncode, 2, r_block.stdout + r_block.stderr)
         self.assertIn("不用问用户", r_block.stdout)
         self.assertEqual(sorted(os.listdir(os.path.join(self.home, "runs"))), before, "拦下时不登记")
@@ -594,17 +626,167 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(r_new.returncode, 0, r_new.stdout + r_new.stderr)
         self.assertIn("结果：通过", r_new.stdout)
 
-    def test_rework_total_in_multi_batch_run(self):
-        for name in ("tot-1", "tot-1-fix4", "tot-2"):
-            self._write_brief(name)
-        self._write_ledger("tot-1", "tot-1-fix1", "tot-1-fix2", "tot-1-fix3")
-        r = self._run_batches("tot-1-fix4", "tot-2", FAKE_REVIEW_MODE="rework_always")
+    def test_unfixed_goes_to_top_of_next_batch_without_stopping(self):
+        """默认只返工一次：还没好的写进下一批开头先补，接着往下跑；最后一批没有下一批可带，自己排一批清理。"""
+        for name in ("tot-1", "tot-2"):
+            self._write_brief(name, f"# 做 {name}\n\n## 本批任务\n完成 {name}。\n")
+        r = self._run_batches("tot-1", "tot-2", FAKE_REVIEW_MODE="rework_until:3")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLessEqual(len(r.stdout.splitlines()), 30, r.stdout)
-        self.assertIn("停在：tot-1-fix4（返工已达上限（0 轮））", r.stdout)
-        self.assertIn("接着跑：agy-run.sh tot-2 --resume tot-1-fix4", r.stdout)
-        self.assertIn("tot-1 返工 4 轮还没过", r.stdout)
+        self.assertIn("全部完成（2 批）", r.stdout)
+        self.assertIn("没全过，剩下的带进 tot-2（返工 1 轮", r.stdout)
+        # 干活 → 审核 → 返工 → 审核 → 下一批 → 审核：不换方案、不叫醒老板
+        calls = _read_jsonl(self.agy_rec)
+        self.assertEqual([c["role_kind"] for c in calls], ["work", "review", "work", "review", "work", "review"])
+        self.assertIn("## 先补上一批没改好的（tot-1），单独提交", calls[4]["prompt"])
+        self.assertIn("第 2 次仍缺内容（", calls[4]["prompt"].replace("缺内容\n", "缺内容（"))
+        with open(os.path.join(self.state, "tot-2.md"), encoding="utf-8") as f:
+            brief = f.read()
+        self.assertTrue(brief.startswith("# 做 tot-2\n"), brief)
+        self.assertLess(brief.index("先补上一批"), brief.index("完成 tot-2"))
+        # 下一批过了，带过去的也算补好了
+        self.assertFalse(os.path.exists(os.path.join(self.state, "leftover.md")))
+        rec = session.load(os.path.join(self.home, "runs", "a3.rec"))
+        self.assertEqual((rec["review_verdict"], rec["carried_to"]), ("rework_limit", "tot-2"))
+
+        self._write_brief("last-1")
+        r2 = self._run_batches("last-1", "--resume", "tot-2", FAKE_REVIEW_MODE="rework_always")
+        self.assertIn("全部完成（2 批）", r2.stdout)
+        self.assertIn("没全过，剩下的带进 last-1-rest（返工 1 轮", r2.stdout)
+        self.assertIn("[last-1-rest] 结果：没全过，剩下的记进遗留（返工 1 轮）", r2.stdout)
+        self.assertIn("last-1-rest 清理过还有 1 处没好", r2.stdout)
+        left = self._text("leftover.md")
+        self.assertIn("## last-1-rest（", left)
+        self.assertNotIn("## last-1（", left, "清理批接手了，不记两遍")
+
+    def test_severe_leftover_gets_its_own_batch_before_moving_on(self):
+        """丢数据这类不能带着往下走：先单独排一批清理，过了再跑原来的下一批。"""
+        for name in ("sv-1", "sv-2"):
+            self._write_brief(name)
+        r = self._run_batches("sv-1", "sv-2", FAKE_REVIEW_MODE="severe_until_rest")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        batches = [c["env"]["AGY_BATCH"] for c in self._calls()]
+        self.assertEqual(batches[:4], ["sv-1", "sv-1-fix1", "sv-1-rest", "sv-2"])
+        self.assertIn("重启后草稿丢了", self._text("sv-1-rest.md"))
+        self.assertNotIn("先补上一批", self._text("sv-2.md"))
+        self.assertNotIn("## sv-1（", self._text("leftover.md") if os.path.exists(os.path.join(self.state, "leftover.md")) else "")
+
+    def test_brief_without_cases_is_refused_before_anything_runs(self):
+        self._write_brief("ok-1")
+        self._write_brief("bare", cases=False)
+        self._write_brief("half", "# 半份\n\n- 用例：点保存 → 刷新还在\n")
+        r = self._run_batches("ok-1", "bare", "half")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("bare.md 缺：用例、「真实环境验收」一节", r.stdout)
+        self.assertIn("half.md 缺：「真实环境验收」一节", r.stdout)
+        self.assertNotIn("ok-1.md", r.stdout)
+        self.assertEqual(self._calls(), [])
+        # 不送审的由老板自己看，不拦
+        self.assertEqual(self._run_batches("bare", "--no-review").returncode, 0)
+
+    def test_worker_question_is_settled_by_its_own_advice(self):
+        """干活的提问：没人在等着回答，回同一个会话让它按自己的建议定，照常送审。"""
+        self._write_brief("q-1")
+        r = self._run_batches("q-1", FAKE_WORK_ASK="soft")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("结果：通过", r.stdout)
+        self.assertNotIn("等用户点头", r.stdout)
+        first, second = self._calls()
+        self.assertTrue(second["prompt"].startswith("没有人在等着回答"), second["prompt"][:80])
+        self.assertIn("--conversation", second["argv"])
+        self.assertIn("删除用户的数据；改门禁、CI 或上限；放宽白名单", second["prompt"])
+        self.assertEqual(len(glob.glob(os.path.join(self.state, "q-1.ask.*.md"))), 1, "原来的提问留底")
+
+    def test_user_only_question_is_listed_and_other_batches_go_on(self):
+        """必须用户点头的：不替用户定，记下来接着跑后面的批；要等答案的那批先不跑。"""
+        for name in ("n-1", "n-2", "n-3"):
+            self._write_brief(name)
+        r = self._run_batches("n-1", "n-2", "n-3", FAKE_WORK_ASK="n-2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLessEqual(len(r.stdout.splitlines()), 30, r.stdout)
+        self.assertEqual([c["env"]["AGY_BATCH"] for c in self._calls()], ["n-1", "n-1", "n-3"])
+        self.assertIn("- n-2（", self._calls()[1]["prompt"], "后面排着哪几批要告诉它")
+        self.assertIn("全部完成（2 批）", r.stdout)
+        self.assertIn("通过，有事等用户点头", r.stdout)
+        self.assertIn(f"等用户点头：{os.path.realpath(self.state)}/n-1.ask.md", r.stdout)
+        self.assertIn("要等这个答案的批先没跑：n-2（答完用 agy-run.sh n-2 --resume n-1 接着派）", r.stdout)
+        review = self._calls("review")[0]["prompt"]
+        self.assertIn("## 等用户点头的", review)
+        self.assertIn("要不要删掉旧数据", review)
+
+    def test_broken_review_is_retried_once(self):
+        self._write_brief("rt-1")
+        r = self._run_batches("rt-1", FAKE_REVIEW_MODE="error_once")
+        self.assertIn("结果：通过", r.stdout)
+        self.assertEqual(len(self._calls("review")), 2)
+
+    def test_goal_progress_and_stop_when_nothing_moves(self):
+        """有总清单：批次过了就打勾、结论里写还剩什么；连着三批没往前就停下来换办法。"""
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n- [ ] 1. 能登录\n- [ ] 2. 能退出\n- [ ] 3. 忘记密码\n")
+        self._write_brief("g-0")
+        r0 = self._run_batches("g-0")
+        self.assertEqual(r0.returncode, 2)
+        self.assertIn("缺：「对应总清单：<序号>」", r0.stdout)
+        self._write_brief("g-1", "# 登录\n\n对应总清单：1、2（部分）\n")
+        r1 = self._run_batches("g-1")
+        self.assertIn("总进度 1/3（这批加 1 条），还剩 2 条：2 能退出；3 忘记密码", r1.stdout)
+        self.assertIn("- [x] 1. 能登录\n- [ ] 2. 能退出", self._text("goal.md"))
+        for i in range(2, 6):
+            self._write_brief(f"g-{i}", f"# 杂活 {i}\n\n对应总清单：无\n")
+        r2 = self._run_batches("g-2", "g-3", "g-4", "g-5", "--resume", "g-1")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("停在：g-4（总进度没往前）", r2.stdout)
+        self.assertIn("还剩：g-5", r2.stdout)
+        self.assertIn("连着 3 批总进度没往前", r2.stdout)
+
+    def test_auto_rework_off_still_stops_for_boss(self):
+        for name in ("off-1", "off-2"):
+            self._write_brief(name)
+        r = self._run_batches("off-1", "off-2", AGY_FIX_ROUNDS="0", FAKE_REVIEW_MODE="rework_always")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("停在：off-1（返工已达上限（0 轮））", r.stdout)
+        self.assertIn("接着跑：agy-run.sh off-2 --resume off-1", r.stdout)
         self.assertEqual(len([c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]), 1)
+
+    def test_oversized_batch_is_cut_and_queued_automatically(self):
+        """干活的把放不下的切出去：排在这一批后面、原来的下一批前面，单独派一批也会接着跑。"""
+        self._write_brief("big")
+        self._write_brief("after")
+        r = self._run_batches("big", "after", FAKE_WORK_CUTS="2")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("全部完成（4 批）", r.stdout)
+        calls = _read_jsonl(self.agy_rec)
+        work = [c for c in calls if c["role_kind"] == "work"]
+        self.assertEqual([c["env"]["AGY_BATCH"] for c in work], ["big", "big-cut2", "big-cut3", "after"])
+        self.assertIn(os.path.join(self.state, "big-cut2.md"), work[0]["prompt"], "说明写到哪要告诉它")
+        self.assertNotIn("@CUT_BRIEF@", work[0]["prompt"])
+        # 审核知道哪些挪到了后面，切出来的那批自己不再带这段
+        reviews = [c["prompt"] for c in calls if c["role_kind"] == "review"]
+        self.assertIn("## 已经切到后面几批的", reviews[0])
+        self.assertIn("做第 3 段。", reviews[0])
+        self.assertNotIn("## 已经切到后面几批的", reviews[1])
+        rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
+        self.assertEqual(rec["cut"], "big-cut2,big-cut3")
+
+        os.remove(self.agy_rec + ".work.count")
+        self._write_brief("solo")
+        r2 = self._run_batches("solo", FAKE_WORK_CUTS="1")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("全部完成（2 批）", r2.stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.state, "solo-cut2.json")))
+
+    def test_report_without_proof_is_sent_back_before_review(self):
+        """自查关着，汇报没写证据：先让同一个会话补上，再送审。"""
+        self._write_brief("np")
+        r = self._run_batches("np", FAKE_WORK_COMMIT="1", FAKE_WORK_NO_PROOF="1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = _read_jsonl(self.agy_rec)
+        self.assertEqual([c["role_kind"] for c in calls], ["work", "work", "review"])
+        self.assertTrue(calls[1]["prompt"].startswith("交活前补证据"), calls[1]["prompt"][:200])
+        self.assertIn("没有对照表", calls[1]["prompt"])
+        self.assertIn("--conversation", calls[1]["argv"])
+        self.assertIn("| 能用 | app.txt:1 | 达到 |", calls[2]["prompt"])
 
     def test_boss_context_over_cap_only_reminds(self):
         """老板上下文超过提醒线：照常派活，只在结论末尾提醒一行，不要求换会话。"""
@@ -1015,7 +1197,7 @@ class FlowTest(unittest.TestCase):
             )
         r = subprocess.run(
             ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "pass", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=120,
+            input=snippet, capture_output=True, text=True, timeout=120, env={**os.environ, "AGY_SCRIPTS": helpers.SCRIPTS_DIR},
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("用户能看到的变化：已把问候语从 hi 改为 hello", r.stdout)
@@ -1037,7 +1219,7 @@ class FlowTest(unittest.TestCase):
             )
         r2 = subprocess.run(
             ["python3", "-I", "-", runs_dir, self.state, self.repo, "", "a1", "smoke-1", rev_md, "ask", "0", "100", "0", "", "a1", "c2"],
-            input=snippet, capture_output=True, text=True, timeout=120,
+            input=snippet, capture_output=True, text=True, timeout=120, env={**os.environ, "AGY_SCRIPTS": helpers.SCRIPTS_DIR},
         )
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("hello.py:2 默认标点是否保留感叹号", r2.stdout)
@@ -1083,7 +1265,7 @@ class FlowTest(unittest.TestCase):
             self.assertLess(time.time(), deadline, "等太久了")
             time.sleep(0.05)
 
-    def _calls(self, kind):
+    def _calls(self, kind="work"):
         try:
             with open(self.agy_rec, encoding="utf-8") as f:
                 return [c for c in map(json.loads, f) if c["role_kind"] == kind]
@@ -1099,7 +1281,7 @@ class FlowTest(unittest.TestCase):
                 pass
 
     def test_batch_stopped_from_outside_carries_on_in_same_session(self):
-        rec = self._start_detached("b-restart", {"FAKE_WORK_HANG": "1", "FAKE_REVIEW_HANG": "1", "FAKE_WORK_COMMIT": "1"})
+        rec = self._start_detached("b-restart", {"FAKE_WORK_HANG": "1", "FAKE_WORK_COMMIT": "1"})
         self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
         self._kill_from_outside(rec)
         # 干活被打断：同一个编号、同一个会话接着做
@@ -1107,22 +1289,32 @@ class FlowTest(unittest.TestCase):
         again = self._calls("work")[1]
         self.assertIn("--conversation", again["argv"])
         self.assertTrue(again["prompt"].startswith("刚才被打断，先看 git status"), again["prompt"][:80])
-        # 审核审到一半又被停（隔得近，算同一次）：重审，不当成问老板
+        self._until(lambda: session.load(rec).get("final_verdict"))
+        r = session.load(rec)
+        self.assertEqual((r["final_verdict"], r["rc"]), ("pass", "0"))
+        self.assertTrue(r["interrupted"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a2.rec")))
+
+    def test_review_stopped_from_outside_is_done_again(self):
+        """审核审到一半被停：重审，不当成问老板；紧挨着又停一下，算同一次。"""
+        rec = self._start_detached("b-rerev", {"FAKE_REVIEW_HANG": "1", "FAKE_WORK_COMMIT": "1"})
         self._until(lambda: self._calls("review"))
+        self._kill_from_outside(rec)
+        time.sleep(0.3)
         self._kill_from_outside(rec)
         self._until(lambda: session.load(rec).get("final_verdict"))
         r = session.load(rec)
-        self.assertEqual((r["final_verdict"], r["rc"], len(self._calls("review"))), ("pass", "0", 2))
+        self.assertEqual((r["final_verdict"], r["rc"], len(self._calls("work"))), ("pass", "0", 1))
+        self.assertGreaterEqual(len(self._calls("review")), 2)
         self.assertTrue(r["interrupted"])
-        self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a2.rec")))
 
     def test_agyctl_stop_is_final_and_recorded_as_interrupted(self):
         import stop as stop_mod
         rec = self._start_detached("b-stop", {"FAKE_WORK_HANG": "1"})
         self._until(lambda: session.load(rec).get("conv") and self._calls("work"))
-        self.assertTrue(stop_mod.stop_run("a1", home=self.home)["ok"])
+        self.assertTrue(stop_mod.stop_run("a1", home=self.home, source="session 1234abcd (claude)")["ok"])
         r = session.load(rec)
-        self.assertEqual(r["rc"], "130")
+        self.assertEqual((r["rc"], r["stopped_by"]), ("130", "session 1234abcd (claude)"))
         self.assertNotIn("interrupted", r)
         self.assertEqual(len(self._calls("work")), 1)
 
@@ -1245,7 +1437,7 @@ exec /bin/date "$@"
         self.assertIn("CI/门禁", res_ci["review_tier_reason"])
 
     def test_review_suggest_only_rereview_base_and_facts_sent_to_reviewer(self):
-        # 1. 只有建议（即使模型写了 返工）也不返工，且建议截断为 5 条，使用快审模型
+        # 1. 只有建议（即使模型写了 返工）也不返工，且建议截断为 10 条，使用快审模型
         with open(os.path.join(self.repo, "calc.py"), "w", encoding="utf-8") as f:
             f.write("def add(a, b):\n    return a + b\n")
         subprocess.run(["git", "-C", self.repo, "add", "calc.py"], check=True)
@@ -1261,12 +1453,12 @@ exec /bin/date "$@"
         )
         self.assertEqual(rs.returncode, 0, rs.stdout + rs.stderr)
         self.assertIn("结论：通过", rs.stdout)
-        self.assertIn("另有 5 条建议", rs.stdout)
+        self.assertIn("另有 10 条建议", rs.stdout)
         with open(os.path.join(self.state, "r-sug.review.md"), encoding="utf-8") as f:
             rev_txt = f.read()
         self.assertTrue(rev_txt.startswith("结论：通过\n档位：快审（"))
-        self.assertIn("- 建议 5", rev_txt)
-        self.assertNotIn("- 建议 6", rev_txt)
+        self.assertIn("- 建议 10\n", rev_txt)
+        self.assertNotIn("- 建议 11", rev_txt)
         call1 = _read_jsonl(self.agy_rec)[-1]
         self.assertEqual(call1["argv"][call1["argv"].index("--model") + 1], "gemini-helium-high")
         self.assertEqual(call1["argv"][call1["argv"].index("--effort") + 1], "high")
@@ -1488,7 +1680,13 @@ exec /bin/date "$@"
         out_lines = r.stdout.splitlines()
         self.assertLessEqual(len(out_lines), 30, r.stdout)
         self.assertIn("连续派批结论：全部完成（3 批）", r.stdout)
-        self.assertIn("另有 5 条建议", r.stdout)
+        self.assertIn("另有 10 条建议", r.stdout)
+        # 小毛病不返工，攒进一份改个名就能派的说明，三批说的是同样几条，只记一次
+        with open(os.path.join(self.state, "minor.md"), encoding="utf-8") as f:
+            small = f.read()
+        self.assertTrue(small.startswith("# 统一改小毛病\n"), small)
+        self.assertEqual((small.count("- 建议 1\n"), small.count("### ")), (1, 1), small)
+        self.assertIn("攒了 10 条小毛病", r.stdout)
 
         # 三批全部续接同一会话，且 queue= 依次推进、最后清空
         work_calls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]
@@ -1531,12 +1729,12 @@ exec /bin/date "$@"
         self.assertEqual(_read_jsonl(self.agy_rec), [])
         self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a1.rec")))
 
-        # 2. 中途停下（s2 触发 问老板）：s3 不开，打印停在哪批、还剩哪几批、接着跑的命令
+        # 2. 中途停下（s2 的审核写了后面先停）：s3 不开，打印停在哪批、还剩哪几批、接着跑的命令
         for name in ("s1", "s2", "s3"):
             self._write_brief(name, f"## 本批任务：{name}\n\n完成 {name}。\n")
         rm = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "s1", "s2", "s3"],
-            cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "ask_on:s2"}),
+            cwd=self.repo, env=self._env({"FAKE_REVIEW_MODE": "halt_on:s2"}),
             capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(rm.returncode, 0, rm.stdout + rm.stderr)
@@ -1547,6 +1745,13 @@ exec /bin/date "$@"
         self.assertFalse(os.path.exists(os.path.join(self.state, "s3.json")))
         work_calls = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"]
         self.assertEqual(len(work_calls), 2)
+
+        # 审核只是有话跟老板说：不停，接着跑下一批
+        for name in ("k1", "k2"):
+            self._write_brief(name)
+        rk = self._run_batches("k1", "k2", FAKE_REVIEW_MODE="ask_on:k1")
+        self.assertIn("全部完成（2 批）", rk.stdout)
+        self.assertIn(" 问老板（返工 0 轮", rk.stdout)
 
         # 3. agyctl stop 停掉其中一批，后面的也不再开
         import stop as stop_mod

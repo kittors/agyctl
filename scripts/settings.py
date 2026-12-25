@@ -227,7 +227,7 @@ SPECS = (
     {
         "alias": "fix-rounds",
         "key": "AGY_FIX_ROUNDS",
-        "default": "2",
+        "default": "1",
         "check": "fix_rounds",
         "desc": f"max auto fix rounds on review fail ({FIX_ROUNDS_RANGE[0]}-{FIX_ROUNDS_RANGE[1]})",
     },

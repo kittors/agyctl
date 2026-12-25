@@ -138,7 +138,7 @@ class SettingsUnitTest(unittest.TestCase):
         self.assertEqual(settings.SPEC_BY_KEY["AGY_BOSS"]["default"], "auto")
         self.assertEqual(settings.SPEC_BY_KEY["AGY_REVIEWER"]["default"], "agy")
         self.assertEqual(settings.SPEC_BY_KEY["AGY_WORKER"]["default"], "agy")
-        self.assertEqual(settings.SPEC_BY_KEY["AGY_FIX_ROUNDS"]["default"], "2")
+        self.assertEqual(settings.SPEC_BY_KEY["AGY_FIX_ROUNDS"]["default"], "1")
         self.assertEqual(settings.SPEC_BY_KEY["AGY_BOSS_CONTEXT"]["default"], "150000")
         for ok_b in ("auto", "claude", "codex", "agy"):
             self.assertTrue(settings.validate("boss", ok_b)["ok"])
@@ -362,7 +362,7 @@ class SettingsIntegrationTest(unittest.TestCase):
 
     def _run_agy(self, batch, extra_env=None):
         with open(os.path.join(self.state, f"{batch}.md"), "w", encoding="utf-8") as f:
-            f.write("做个测试\n")
+            f.write("做个测试\n" + helpers.CASES)
         merged = {"AGY_POLL": "0.1"}
         if extra_env:
             merged.update(extra_env)
@@ -539,7 +539,7 @@ class SettingsIntegrationTest(unittest.TestCase):
         # 通过 agy-run.sh 走 hand_off -> watch.py，确认全机 AGY_IDLE 生效并在 75 退出
         settings.save_file({"AGY_IDLE": "0.01"}, home=self.home)
         with open(os.path.join(self.state, "b-idle.md"), "w", encoding="utf-8") as f:
-            f.write("慢任务\n")
+            f.write("慢任务\n" + helpers.CASES)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={
             "FAKE_AGY_SLEEP": "300",
             "AGY_POLL": "0.2",

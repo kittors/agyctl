@@ -6,10 +6,12 @@
 CLI 用法：
   python3 -I boss_info.py record <rec_path>
   python3 -I boss_info.py context-hint <limit>
+  python3 -I boss_info.py calls-hint <code>
   python3 -I boss_info.py title <brief_path>
   python3 -I boss_info.py prio <code> high|normal
   python3 -I boss_info.py last [--json]
 """
+import datetime
 import glob
 import json
 import os
@@ -27,6 +29,9 @@ import session  # noqa: E402
 import settings  # noqa: E402
 
 TAIL_BYTES = 65536
+CALLS_TAIL_BYTES = 32 * 1024 * 1024  # 数老板调用次数时最多往回读这么多
+CALLS_PER_BATCH = 6
+CALLS_WINDOW = 10
 LAST_BOSS_FIELDS = ("boss_tool", "boss_app", "boss_ver", "boss_model", "boss_effort")
 LAST_BOSS_ALL_FIELDS = LAST_BOSS_FIELDS + ("t",)
 PRIO_VALUES = ("high", "normal")
@@ -324,6 +329,59 @@ def context_hint(limit, env=None, home=None, projects_dir=None, lang=None):
         return f"老板上下文已约 {_format_wan(n)} token：后面只看短结论，查代码、看日志交给 ask.sh；不用换会话"
     return (f"Boss context is about {_format_k(n)} tokens: from now on read only the short conclusions "
             "and let ask.sh look things up; no need to switch sessions")
+
+
+def count_boss_calls(sid, since, until, env=None, projects_dir=None):
+    """老板会话在这段时间里调了几次模型（同一次回复会记成几行，按消息编号合起来数）；没有会话记录返回 None。"""
+    paths = _find_claude_transcripts(sid, env=env, projects_dir=projects_dir)
+    if not paths:
+        return None
+    _, _, lines = _read_tail_chunk(paths[0], CALLS_TAIL_BYTES)
+    seen = set()
+    for line in lines:
+        if '"type":"assistant"' not in line or '"usage"' not in line:
+            continue
+        try:
+            obj = json.loads(line)
+            at = datetime.datetime.fromisoformat(str(obj.get("timestamp")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if since < at <= until and not obj.get("isSidechain"):
+            seen.add((obj.get("message") or {}).get("id"))
+    return len(seen)
+
+
+def boss_calls(code, home=None, env=None, projects_dir=None):
+    """这个老板会话最近十来批，平均每批调几次模型：(调用次数, 批数)。
+
+    同一个会话常常同时派几条线，按单条线算会互相冲掉，所以合起来看。返工批不算批数。
+    派第一批之前要聊需求、看代码，不算；不到 3 批看不出什么，返回 None。
+    """
+    runs_dir = os.path.join(home or session.HOME, "runs")
+    sid = session.load(os.path.join(runs_dir, code + ".rec")).get("by", "")
+    starts = []
+    for path in glob.glob(os.path.join(runs_dir, "a*.rec")) if sid else []:
+        r = session.load(path)
+        if r.get("by") == sid and r.get("role") == "lead" and not r.get("fix_of") and str(r.get("start", "")).isdigit():
+            starts.append(int(r["start"]))
+    starts = sorted(starts)[-CALLS_WINDOW:]
+    if len(starts) < 3:
+        return None
+    n = count_boss_calls(sid, starts[0], time.time(), env=env, projects_dir=projects_dir)
+    return None if n is None else (n, len(starts))
+
+
+def calls_hint(code, home=None, env=None, projects_dir=None, lang=None):
+    """老板平均每批调用太多次就提醒一行，没超或数不出来返回空串。"""
+    n, count = boss_calls(code, home=home, env=env, projects_dir=projects_dir) or (0, 1)
+    if n <= CALLS_PER_BATCH * count:
+        return ""
+    per = f"{n / count:.1f}".rstrip("0").rstrip(".")
+    if i18n.resolve_lang(lang, env=env, home=home) == "zh":
+        return (f"老板会话最近 {count} 批平均每批调用 {per} 次（目标 {CALLS_PER_BATCH} 次以内）："
+                "把能写的几批说明一次写好、一条命令派出去，查代码交给 ask.sh")
+    return (f"The boss session averaged {per} calls per batch over the last {count} batches (target: {CALLS_PER_BATCH}): "
+            "write several briefs at once, send them in one command, and let ask.sh look things up")
 
 
 def _strip_title_prefix(raw, batch=""):
@@ -728,6 +786,7 @@ def _usage():
         "Usage:\n"
         "  boss_info.py record <rec_path>\n"
         "  boss_info.py context-hint <limit>\n"
+        "  boss_info.py calls-hint <code>\n"
         "  boss_info.py title <brief_path>\n"
         "  boss_info.py prio <code> high|normal\n"
         "  boss_info.py last [--json]"
@@ -745,6 +804,11 @@ def main(argv=None):
         return 0
     if sub == "context-hint" and len(args) == 2:
         hint = context_hint(args[1])
+        if hint:
+            print(hint)
+        return 0
+    if sub == "calls-hint" and len(args) == 2:
+        hint = calls_hint(args[1])
         if hint:
             print(hint)
         return 0

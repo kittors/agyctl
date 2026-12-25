@@ -13,6 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
 import rework  # noqa: E402
+import selfcheck  # noqa: E402
 
 DIFF_TOTAL = 90000  # 附上的源码 diff 总字符数，约 2.7 万 token
 FILE_MIN = 1500  # 每个文件至少附这么多才有意义，文件太多时排在后面的只列名
@@ -186,6 +187,31 @@ def ui_checklist(skill):
         return ""
 
 
+def cuts_block(state, batch):
+    """这一批切到后面去的内容：审核照它分清「没做」和「挪到后面做」。"""
+    names = rework.cuts(state, batch, fresh=False)
+    if not names:
+        return ""
+    return "\n---\n## 已经切到后面几批的\n这些要求挪到了后面，到那一批再查，这一批没做不算问题。\n" + "".join(
+        f"\n### {n}\n{read_limited(os.path.join(state, n + '.md'), 4000)}\n" for n in names)
+
+
+def ask_block(state, batch):
+    """干活的留下来等用户点头的事：那部分没做不算问题。"""
+    text = read_limited(os.path.join(state, batch + ".ask.md"), 4000).strip()
+    return text and (
+        "\n---\n## 等用户点头的\n这几件事按规定不能自己做，没做不算问题，不用写进「需要老板看」；"
+        "只查它有没有绕过去偷偷做了，以及不受影响的部分做完没有。\n\n" + text)
+
+
+def lack_block(a):
+    """脚本拿用例、步骤记录和文件核对过，补过一次还缺的证据。"""
+    if a.rereview or not a.code:
+        return ""
+    lack = selfcheck.missing(a.state, a.batch, a.code, a.runs, a.root)
+    return lack and "\n---\n## 脚本核对出来还缺的证据\n让干活的补过一次还是缺，先核实这几条：\n" + "\n".join(f"- {x}" for x in lack[:20])
+
+
 def build(a):
     brief, report = read_limited(a.brief, 20000), read_limited(a.out, 20000)
     parts = [read_limited(os.path.join(a.skill, "references", "review-rules.md"), 12000)]
@@ -201,7 +227,10 @@ def build(a):
             "### 上一轮必须改\n" + prev_must
         )
     parts.append(f"\n---\n## 批次说明\n路径：{a.brief}\n\n{brief}")
+    parts.append(cuts_block(a.state, a.batch))
+    parts.append(ask_block(a.state, a.batch))
     parts.append(f"\n---\n## 干活汇报\n路径：{a.out}\n\n{report}")
+    parts.append(lack_block(a))
     parts.append("\n---\n## 静态检查（check.py）\n" + strip_stat(read_limited(a.check, 12000)))
     changes = changes_block(a.root, a.refs.split(), a.diff, brief + "\n" + report)
     if not changes:
@@ -215,12 +244,12 @@ def build(a):
         parts.append("\n只能读文件和查资料，不能运行命令。")
     elif a.reviewer == "agy":
         parts.append("\n严格只读：不要修改、创建或删除任何文件，不要运行会改动仓库的命令。")
-    return "\n".join(parts)
+    return "\n".join(x for x in parts if x)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(add_help=False)
-    for k in ("skill", "refs", "brief", "out", "check", "diff", "state", "root", "batch", "reviewer", "tier", "tier-reason", "prev-review"):
+    for k in ("skill", "refs", "brief", "out", "check", "diff", "state", "root", "batch", "reviewer", "tier", "tier-reason", "prev-review", "code", "runs"):
         ap.add_argument(f"--{k}", default="")
     ap.add_argument("--rereview", action="store_true")
     print(build(ap.parse_args(argv)))

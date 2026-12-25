@@ -181,6 +181,24 @@ def _is_source_for_tier(path, repo=""):
     )
 
 
+BATCH_LINES = 1200  # 一批的改动封顶，含测试，不含文档和生成物
+
+
+def size_label(repo, base):
+    """这一批改了多大：「12，1830 行（……）」；超过封顶的提醒后面切小。拿不到就是「未知」。"""
+    p = _git(repo, "diff", "--numstat", "--no-renames", f"{base}..HEAD") if base else None
+    if p is None or p.returncode != 0:
+        return "未知"
+    rows = [x.split("\t", 2) for x in p.stdout.splitlines() if x.count("\t") >= 2]
+    lines = sum(
+        int(a) + int(d) for a, d, f in rows
+        if a.isdigit() and d.isdigit()
+        and not (is_doc_file(f) or is_excluded_diff_file(f) or is_generated_file(f, repo=repo))
+    )
+    over = f"（超过 {BATCH_LINES} 行，这么大的批很难一次通过，后面的切小些）" if lines > BATCH_LINES else ""
+    return f"{len(rows)}，{lines} 行{over}"
+
+
 def _changed_source_lines_by_file(diff_text, repo=""):
     """提取 diff 中非测试、非文档、非生成、非锁文件的增删代码行。"""
     out = []

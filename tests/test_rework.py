@@ -168,6 +168,118 @@ class ReworkTest(unittest.TestCase):
         self.assertIn("照它做：/st/a-1-replan.plan.md", third)
         self.assertEqual(rework.history(self.state, "a-1"), (2, True))
 
+    def test_carry_goes_after_title_and_clears_when_next_passes(self):
+        self._briefs("a-1")
+        with open(os.path.join(self.state, "a-2.md"), "w", encoding="utf-8") as f:
+            f.write("# 做第二批\n\n## 本批任务\n做乙。\n")
+        rev = self._review("a-1", "- [1] 甲没做（a.py:1）", "  - 改法：补上", "- [4] 乙没测")
+        self._ledger(("agy", "a-1-fix1", "0"))
+        self.assertEqual(rework.next_step(self.state, 1, 1, "a-1", rev).splitlines()[0], "stop")
+        how, note = rework.settle(self.state, "a-1", "a-2", rev).split("\n")
+        self.assertEqual(how, "carry")
+        self.assertIn("还有 2 处没过，已写进 a-2", note)
+        rework.settle(self.state, "a-1", "a-2", rev)
+        text = self._text("a-2.md")
+        self.assertEqual(text.count("## 先补上一批没改好的（a-1）"), 1, "再带一次也不重复写")
+        self.assertTrue(text.startswith("# 做第二批\n\n## 先补上一批"), text)
+        self.assertIn("- [1] 甲没做（a.py:1）\n  - 改法：补上\n- [4] 乙没测\n\n## 本批任务\n做乙。", text)
+        self.assertIn("审核：" + rev + "\n带进：a-2\n", self._text("leftover.md"))
+        self.assertEqual(self._text("leftover.md").count("带进："), 1)
+        self.assertEqual(rework.passed(self.state, "a-2"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "leftover.md")))
+        self.assertEqual(rework.settle(self.state, "a-1", "a-2", self._review("a-1")), "stop", "没写要改什么，由老板看")
+
+    def test_too_many_or_severe_go_to_a_batch_of_their_own(self):
+        """带进下一批的量有限：超过 3 处、丢数据、越权、改坏原来的功能，或者没有下一批，都单独排一批清理。"""
+        few, many = ["- [1] 甲没做"], [f"- [类别1][验收 {i}] 第 {i} 处" for i in range(1, 5)]
+        for i, (nxt, must) in enumerate((
+            ("z", many), ("", few), ("z", ["- [类别2][验收 1] 别人看得到"]), ("z", ["- **[3]** 草稿丢了"]),
+            ("z", ["- [类别1 改坏][验收 1] 原来能拖，现在不能"]),
+        )):
+            b = f"b-{i}"
+            self._briefs(b, "z")
+            rev = self._review(b, *must)
+            rework.next_step(self.state, 1, 0, b, rev)
+            how, note = rework.settle(self.state, b, nxt, rev).split("\n")
+            self.assertEqual(how, f"rest {b}-rest", must)
+            self.assertIn(must[0], self._text(b + "-rest.md"))
+            self.assertIn(f"单独排了 {b}-rest", note)
+            self.assertTrue(rework.derived(self.state, b + "-rest"))
+            rework.passed(self.state, b + "-rest")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "leftover.md")), "清理批过了就划掉")
+        self.assertNotIn("先补上一批", self._text("z.md"))
+
+    def test_cleanup_runs_once_then_moves_on_or_closes(self):
+        self._briefs("a", "a-rest", "z")
+        minor = self._review("a-rest", "- [1] 小功能还差一步")
+        rework.next_step(self.state, 1, 0, "a-rest", minor)
+        self.assertTrue(rework.settle(self.state, "a-rest", "z", minor).startswith("leave\n"))
+        self.assertIn("## a-rest（", self._text("leftover.md"))
+        bad = self._review("a-rest", "- [类别3] 还是会丢数据")
+        self.assertEqual(rework.settle(self.state, "a-rest", "z", bad), "stop", "丢数据的不能记下来就往后走")
+        for name in ("c", "d"):
+            self._briefs(name)
+            rework.next_step(self.state, 1, 0, name, self._review(name, "- [1] 没做"))
+        self.assertEqual(rework.settle(self.state, "a-rest", "z", minor), "stop", "遗留攒多了先清")
+
+    def test_blocked_batches_and_must_flag(self):
+        path = os.path.join(self.state, "a.ask.md")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("要不要删？\n\n**挡住：b-2、b-3，c**\n")
+        self.assertEqual(helpers.run_out(rework.main, ["blocked", path]).split(), ["b-2", "b-3", "c"])
+        self.assertEqual(rework.main(["must", self._review("a", "- 甲没做")]), 0)
+        self.assertEqual(rework.main(["must", self._review("a")]), 1)
+
+    def test_carried_but_still_broken_stays_for_the_end(self):
+        """带过一次还没好：留在遗留里，不再往后带，也不拖着后面的批返工。"""
+        self._briefs("a-1", "a-2", "a-3")
+        rev = self._review("a-1", "- 甲没做", "- 乙没测")
+        rework.next_step(self.state, 1, 0, "a-1", rev)
+        rework.settle(self.state, "a-1", "a-2", rev)
+        with open(os.path.join(self.state, "a-2.review.md"), "w", encoding="utf-8") as f:
+            f.write("结论：通过\n必须改：\n- 无\n需要老板看：\n- 遗留没补好：乙还缺断网的用例\n")
+        self.assertIn("还有 1 批没修好（a-1）", rework.passed(self.state, "a-2"))
+        left = self._text("leftover.md")
+        self.assertIn("- 遗留没补好：乙还缺断网的用例", left)
+        self.assertNotIn("甲没做", left)
+        self.assertNotIn("带进：", left)
+        self.assertIn("还有 1 批没修好（a-1）", rework.passed(self.state, "a-3"), "别的批过了不影响它")
+
+    def test_minor_list_is_a_ready_brief_without_repeats(self):
+        self._briefs("a-1", "a-1-fix1", "b-1")
+        path = os.path.join(self.state, "r.md")
+
+        def review(*items):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("结论：通过\n必须改：\n- 无\n建议（不返工）：\n" + "\n".join(items) + "\n核对过：都看了\n")
+            return path
+
+        rework.minor(self.state, "a-1", review("- 无"))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "minor.md")))
+        rework.minor(self.state, "a-1", review("- 头像大 4 像素（a.tsx:3）", "  位置：右上角"))
+        rework.minor(self.state, "a-1-fix1", review("- 头像大 4 像素（a.tsx:3）", "- 悬停色偏暗"))
+        rework.minor(self.state, "b-1", review("- 间距不齐"))
+        text = self._text("minor.md")
+        self.assertTrue(text.startswith("# 统一改小毛病\n"), text)
+        self.assertIn("### a-1\n- 头像大 4 像素（a.tsx:3）\n  位置：右上角\n- 悬停色偏暗\n\n### b-1\n- 间距不齐\n", text)
+        self.assertNotIn("核对过", text)
+        self.assertIn("攒了 3 条小毛病", rework.passed(self.state, "b-1"))
+        # 总清单全做完就封口：再冒出来的留到下一版
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 目标\n- [x] 1. 甲\n")
+        rework.minor(self.state, "b-1", review("- 图标偏一点"))
+        self.assertNotIn("图标偏一点", self._text("minor.md"))
+        self.assertIn("- 图标偏一点", self._text("next.md"))
+
+    def test_cuts_are_listed_in_order_and_never_cut_again(self):
+        self._briefs("a", "a-cut10", "a-cut2", "a-cut3", "a-cut2-cut2", "a-cutter", "ab-cut2", "a-cont")
+        with open(os.path.join(self.state, "a-cut3.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.assertEqual(rework.cuts(self.state, "a"), ["a-cut2", "a-cut10"], "跑过的不再排")
+        self.assertEqual(rework.cuts(self.state, "a-cont"), ["a-cut2", "a-cut10"], "断网续做的接着排")
+        self.assertEqual(rework.cuts(self.state, "a", fresh=False), ["a-cut2", "a-cut3", "a-cut10"])
+        self.assertEqual(rework.cuts(self.state, "a-cut2"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

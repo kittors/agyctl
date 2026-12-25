@@ -45,6 +45,13 @@ class ReviewPacketTest(unittest.TestCase):
         with open(full, encoding="utf-8") as f:
             return rp.changes_block(self.repo, res["diff_refs"], full, hints), f.read().split("\n")
 
+    def test_batch_size_counts_code_and_tests_only(self):
+        self._commit({"a.py": "x = 1\n" * 700, "tests/test_a.py": "y = 1\n" * 500, "README.md": "z\n" * 900, "package-lock.json": "{}\n" * 900})
+        self.assertEqual(check.size_label(self.repo, self.base), "4，1200 行")
+        self._commit({"b.py": "x = 1\n"})
+        self.assertIn("5，1201 行（超过 1200 行", check.size_label(self.repo, self.base))
+        self.assertEqual(check.size_label(self.repo, ""), "未知")
+
     def test_allot_gives_small_files_whole_and_caps_big_ones(self):
         got = rp.allot({"a": 100, "b": 5000, "c": 9000}, 6000)
         self.assertEqual(got, {"a": 100, "b": 2950, "c": 2950})

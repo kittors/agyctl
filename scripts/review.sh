@@ -220,6 +220,7 @@ PACKET_ARGS=(--skill "$SKILL" --refs "$DIFF_REFS" --brief "$BRIEF_FILE" --out "$
   --state "$STATE" --root "$ROOT" --batch "$B" --reviewer "$REVIEWER" --tier "$TIER_LABEL" --tier-reason "$REVIEW_TIER_REASON"
   --prev-review "$PREV_REVIEW")
 (( IS_REREVIEW )) && PACKET_ARGS+=(--rereview)
+[[ -n $PARENT_CODE ]] && PACKET_ARGS+=(--code "$PARENT_CODE" --runs "$RUNS")
 PROMPT=$(python3 -I "$SKILL/scripts/review_packet.py" "${PACKET_ARGS[@]}")
 
 repo_snapshot() {
@@ -439,13 +440,14 @@ first_re = re.compile(r"^(?:\*\*)?结论[：:]\s*(通过|返工|问老板)(?:\*\
 
 verdict = "ask"
 suggest_count = 0
+broken = 0  # 1：审核自己没做成（出错、限流、没输出、读不懂），值得重审一次；2：审核期间仓库被改了，要老板先看
 lines = []
 
 def _is_none_line(s):
     return re.sub(r"^[-*•]\s*", "", s.strip()).strip() in ("", "无")
 
 def _normalize_sections(body_lines):
-    """统计必须改有效条目、把建议（不返工）截断到最多 5 条。"""
+    """统计必须改有效条目、把建议（不返工）截断到最多 10 条。"""
     must_items = []
     sug_count = 0
     out = []
@@ -478,14 +480,14 @@ def _normalize_sections(body_lines):
                 if sug_count == 0:
                     out.append(raw_ln)
                 continue
-            if sug_count >= 5:
+            if sug_count >= 10:
                 continue
             sug_count += 1
         out.append(raw_ln)
     return out, must_items, sug_count
 
 if dirty:
-    verdict = "ask"
+    verdict, broken = "ask", 2
     lines = [
         "结论：问老板",
         tier_line,
@@ -495,7 +497,7 @@ if dirty:
         f"- 警告：审核（{reviewer}）运行期间仓库被修改，结果不可信，请立即检查 git status 和 git diff。",
     ]
 elif tool_rc != 0:
-    verdict = "ask"
+    verdict, broken = "ask", 1
     if net_ex:
         reason = f"{net_msg or '审核断网中断'}；网通后重审：review.sh {batch}"
     else:
@@ -513,7 +515,7 @@ elif tool_rc != 0:
     for s in snippet[:3]:
         lines.append(f"- 摘录：{s}")
 elif not raw_text.strip():
-    verdict = "ask"
+    verdict, broken = "ask", 1
     lines = [
         "结论：问老板",
         tier_line,
@@ -527,7 +529,7 @@ else:
     first = non_empty[0].strip() if non_empty else ""
     m = first_re.match(first)
     if not m:
-        verdict = "ask"
+        verdict, broken = "ask", 1
         lines = [
             "结论：问老板",
             tier_line,
@@ -557,7 +559,7 @@ else:
             if suggest_count > 0:
                 word = "通过"
             else:
-                word = "问老板"
+                word, broken = "问老板", 1
                 note = "- 审核判了返工，但「必须改」和「建议」都为空，可能格式异常，请人工核对。"
                 boss_idx = next((i for i, ln in enumerate(norm_body) if ln.strip() == "需要老板看："), None)
                 if boss_idx is None:
@@ -577,12 +579,14 @@ tmp = f"{review_file}.tmp.{os.getpid()}"
 with open(tmp, "w", encoding="utf-8") as f:
     f.write("\n".join(lines[:80]).rstrip("\n") + "\n")
 os.replace(tmp, review_file)
-print(f"{verdict}\t{suggest_count}\t{lines[0]}")
+print(f"{verdict}\t{suggest_count}\t{broken}\t{lines[0]}")
 PY
 )
 VERDICT=${verdict_info%%$'\t'*}
 _verdict_rest=${verdict_info#*$'\t'}
 SUGGEST_COUNT=${_verdict_rest%%$'\t'*}
+_verdict_rest=${_verdict_rest#*$'\t'}
+REVIEW_BROKEN=${_verdict_rest%%$'\t'*}
 HEADLINE=${_verdict_rest#*$'\t'}
 rm -f "$RAW_OUT"
 
@@ -610,6 +614,7 @@ if [[ -n $PARENT_CODE && -f $RUNS/$PARENT_CODE.rec ]]; then
     print -r -- "review_file=$REVIEW_FILE"
     print -r -- "review_tier=$REVIEW_TIER"
     print -r -- "review_suggestions=${SUGGEST_COUNT:-0}"
+    print -r -- "review_error=${REVIEW_BROKEN:-0}"
     [[ -n $HEAD_REV ]] && print -r -- "review_rev=$HEAD_REV"
   } >> "$RUNS/$PARENT_CODE.rec"
 fi

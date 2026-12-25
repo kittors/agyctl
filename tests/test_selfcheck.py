@@ -11,6 +11,9 @@ sys.path.insert(0, helpers.SCRIPTS_DIR)
 import selfcheck  # noqa: E402
 
 
+PROOF = "1. 都做完了\n| 要求 | 证据 | 结果 |\n|---|---|---|\n| 能保存 | a_test.py | 达到 |\n3. 全过\n   真实环境：起了服务，存完刷新还在\n"
+
+
 class SelfCheckTest(unittest.TestCase):
     def setUp(self):
         self.repo = helpers.make_temp_dir("agy-sc-repo-")
@@ -31,7 +34,7 @@ class SelfCheckTest(unittest.TestCase):
         self._git("add", name)
         self._git("commit", "-qm", "feat: x")
 
-    def _setup(self, brief="# 任务\n", report="1. 达到：都做完了\n6. **没做完或拿不准的地方，以及原因**\n- 无\n" + "说明" * 60, rec=(), steps=()):
+    def _setup(self, brief="# 任务\n", report=PROOF + "6. **没做完或拿不准的地方，以及原因**\n- 无\n" + "说明" * 60, rec=(), steps=()):
         with open(os.path.join(self.state, "b.md"), "w", encoding="utf-8") as f:
             f.write(brief)
         with open(os.path.join(self.state, "b.json"), "w", encoding="utf-8") as f:
@@ -60,7 +63,7 @@ class SelfCheckTest(unittest.TestCase):
         self._setup(report="没达到：x" + "说明" * 60)
         with open(os.path.join(self.state, "b.ask.md"), "w", encoding="utf-8") as f:
             f.write("用哪种？\n")
-        self.assertEqual(self._prompt(), "")  # 在等回答
+        self.assertIn("没达到：x", self._prompt(), "有事等用户点头也照常送审，证据一样要查")
 
     def test_lists_named_tests_that_never_ran(self):
         self._commit("a.py", "x = 1\n")
@@ -114,6 +117,88 @@ class SelfCheckTest(unittest.TestCase):
         text = self._prompt()
         self.assertIn("删掉了测试断言：tests/test_a.py assert run() == 1", text)
         self.assertIn("提交信息里有 AI 署名", text)
+
+    def test_missing_proof_is_asked_for_even_when_self_check_is_off(self):
+        self._commit("a.py", "x = 1\n")
+        only = lambda: selfcheck.prompt(self.state, "b", "a1", self.runs, self.repo, self.base, "evidence")  # noqa: E731
+        self._setup(report=PROOF + "没达到：手机没测" + "说明" * 60)
+        self.assertEqual(only(), "", "证据写全了；关着自查就不挑别的")
+        self._setup(report="1. 达到：都做完了\n" + "说明" * 60)
+        text = only()
+        self.assertTrue(text.startswith("交活前补证据"), text)
+        self.assertIn("没有对照表", text)
+        self.assertIn("没写「真实环境：」", text)
+        self.assertEqual(self._prompt(), text, "小改动只差证据，也只补证据")
+
+    def test_unproved_rows_and_real_run(self):
+        table = "| # | 要求 | 证据 | 结果 |\n|:--|---|---|---|\n| 1 | 能**保存** | `a_test.py` | 达到 |\n| 2 | 断网能续传 | - | 达到 |\n| 3 | 权限 |  |  |\n"
+        need = "# 任务\n\n## 真实环境验收\n- 起什么：make dev\n"
+        no_need = "# 任务\n\n## 真实环境验收\n不需要：只改文档\n"
+        out = selfcheck.unproved("# 任务\n", table + "3. 真实环境：无头浏览器打开两个窗口，数据一致\n")
+        self.assertEqual(out, ["这条没写证据：断网能续传", "这条没写证据：权限"])
+        skipped = PROOF.replace("起了服务，存完刷新还在", "不适用：没有账号")
+        self.assertIn("照说明里的步骤真走一遍", selfcheck.unproved(need, skipped)[0])
+        self.assertEqual(selfcheck.unproved(no_need, skipped), [])
+        self.assertEqual(selfcheck.unproved(need, PROOF), [])
+        other = "| 文件 | 行数 |\n|---|---|\n| a.py | 3 |\n真实环境：不需要登录就能打开\n"
+        self.assertEqual(len(selfcheck.unproved(need, other)), 1, "别的表不算对照表")
+
+    def test_cases_in_every_form(self):
+        brief = (
+            "# 任务\n### 1. 保存\n- 用例：\n  - 1.1 点保存 → 刷新还在\n  - 1.2 没权限的人 → 403\n- 先看：a.py\n  - 别的说明\n"
+            "### 2. 搜索\n- 用例 2.1：输入两个字 → 有结果\n- 用例：清空 → 列表恢复\n## 用例\n1. 断网 → 提示\n\n## 文档\n- 更新说明\n"
+        )
+        self.assertEqual(selfcheck.cases(brief), [
+            ("1.1", "点保存 → 刷新还在"), ("1.2", "没权限的人 → 403"), ("2.1", "输入两个字 → 有结果"),
+            ("", "清空 → 列表恢复"), ("", "1. 断网 → 提示")])
+        self.assertEqual(selfcheck.cases("# 任务\n用例由老板写，测试由你写。\n"), [])
+        self.assertEqual(selfcheck.cases("## 真实环境验收用例\n1. 开两个窗口改 → 另一个马上变\n- 断网 → 提示\n## 文档\n- 甲\n"),
+                         [("", "1. 开两个窗口改 → 另一个马上变"), ("", "断网 → 提示")])
+
+    def test_every_case_needs_its_own_row(self):
+        brief = "# 任务\n- 用例：\n  - 1.1 保存 → 还在\n  - 1.2 没权限 → 403\n  - 1.12 空数据 → 提示\n"
+        row = "| {} | `a.py:1` | 达到 |\n"
+        head, live = "| 要求 | 证据 | 结果 |\n|---|---|---|\n", "真实环境：起了服务\n"
+        out = selfcheck.unproved(brief, head + row.format("1.1 保存") + row.format("1.12 空数据") + live)
+        self.assertEqual(out, ["对照表里没有用例 1.2：没权限 → 403"])
+        moved = [("1.2", "没权限 → 403")]
+        full = head + row.format("用例 1.1") + row.format("1.12") + live
+        self.assertEqual(selfcheck.unproved(brief, full, moved=moved), [], "切到后面几批的不在这里要")
+        loose = "# 任务\n- 用例：甲 → 乙\n- 用例：丙 → 丁\n"
+        self.assertIn("说明里有 2 条用例，对照表只有 1 行", selfcheck.unproved(loose, head + row.format("都好了") + live)[0])
+        self.assertEqual(selfcheck.unproved("- 用例：不需要：只改文档\n", head + row.format("改好了") + live), [])
+
+    def test_evidence_is_checked_against_what_really_ran(self):
+        """证据写的测试要在最后一次改代码之后跑过，截图文件要真有，不看它自己怎么说。"""
+        report = "| 要求 | 证据 | 结果 |\n|---|---|---|\n| 能存 | `save_test.go`，shots/a.png | 达到 |\n真实环境：起了服务\n"
+        run = {"i": 1, "t": 100, "d": "$ go test", "test": 1, "tests": ["save_test.go"]}
+        edit = {"i": 2, "t": 200, "d": "edit_file src/save.go (+3)"}
+        check = lambda *steps: selfcheck.unproved("# 任务\n", report, steps, self.repo)  # noqa: E731
+        self.assertEqual(check(run, edit), [
+            "「能存」的证据对不上：测试 save_test.go 在最后一次改代码之后没见跑过",
+            "「能存」的证据对不上：截图 shots/a.png 不存在"])
+        os.makedirs(os.path.join(self.repo, "shots"))
+        open(os.path.join(self.repo, "shots", "a.png"), "w").close()
+        self.assertEqual(check(edit, dict(run, t=300)), [])
+        self.assertEqual(check(run, edit, {"i": 3, "t": 300, "d": "$ make test", "test": 1}), [], "跑过整套")
+        self.assertEqual(check(run, edit, {"i": 3, "t": 300, "d": "$ agy-fork wait"}), [], "分身跑的记在分身那里")
+
+    def test_brief_gaps_skip_generated_batches(self):
+        def put(name, text):
+            with open(os.path.join(self.state, name + ".md"), "w", encoding="utf-8") as f:
+                f.write(text)
+
+        put("a", "# 任务\n做甲。\n")
+        self.assertEqual(selfcheck.brief_gaps(self.state, "a"), ["用例", "「真实环境验收」一节"])
+        for name in ("a-fix1", "a-cont", "a-cut2", "a-rest"):
+            put(name, "接着做\n")
+            self.assertEqual(selfcheck.brief_gaps(self.state, name), [], name)
+        put("small", "# 统一改小毛病\n- 头像\n")
+        self.assertEqual(selfcheck.brief_gaps(self.state, "small"), [])
+        put("b", "# 任务\n- 用例：不需要：只查资料\n\n## 真实环境验收\n不需要：没改代码\n")
+        self.assertEqual(selfcheck.brief_gaps(self.state, "b"), [])
+        put("goal", "# 目标\n1. 甲\n")
+        self.assertEqual(selfcheck.brief_gaps(self.state, "b"), ["「对应总清单：<序号>」（不在总清单里的写「无」）"])
 
     def test_merge_keeps_finished_result(self):
         first, now = os.path.join(self.runs, "f.json"), os.path.join(self.runs, "n.json")

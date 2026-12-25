@@ -7,7 +7,7 @@
 | 用法 | 命令 | 说明 |
 |---|---|---|
 | 出方案并拆批 | `<skill>/scripts/plan.sh <名> [--resume]` | 按 `planner` 设置（默认 `agy`）只读出方案，保存 `<名>.plan.md` 和 `<名>-1.md`、`<名>-2.md`，打印不超过 15 行摘要；`codex-plan.sh` 为转发兼容 |
-| 派活（支持连续派批） | `<skill>/scripts/agy-run.sh <批次> [批次2 …] [--resume <上一批\|会话ID>] [--no-review] [--more-fix]` / `<批次> --answer` | 连续多批通过后自动续接同一会话，停下或全完只叫醒一次（≤ 30 行）；`--no-review` 对每批生效，`--answer` 仅单批；干完自动跑 `check.py` 和 `review.sh`；断网报错或无动静超 6 分钟自动等网通续接（最多 3 次）；审核不过先返工 `fix-rounds` 轮，还没好就自动重新出方案、开新会话换个做法再改一轮，再不行记进 `leftover.md` 收口；同一批最多返工 4 轮，用户专门要求接着改同一批时加 `--more-fix` 重新数 |
+| 派活（支持连续派批） | `<skill>/scripts/agy-run.sh <批次> [批次2 …] [--resume <上一批\|会话ID>] [--no-review] [--more-fix]` / `<批次> --answer` | 连续多批通过后自动续接同一会话，停下或全完只叫醒一次（≤ 30 行）；`--no-review` 对每批生效，`--answer` 仅单批；干完自动跑 `check.py` 和 `review.sh`；断网报错或无动静超 6 分钟自动等网通续接（最多 3 次）；审核不过先返工 `fix-rounds` 轮（默认 1），还没好的少而不严重就写进下一批说明开头先补，其余自动排一批 `<批次>-rest` 清理，都接着跑，清理过还不行才记进 `leftover.md` 收口；说明缺用例或真实环境验收的不派；干活的切出来的 `<批次>-cut2`、`-cut3`… 自动排在这一批后面；用户专门要求接着改同一批时加 `--more-fix` 重新数 |
 | 单独审核 | `<skill>/scripts/review.sh <批次> [--prev-review-rev <rev>] [--prev-review <file>]` | 按 `check.py` 自动分快审/细审，查到的事实交给审核一起判断；复审只看上轮必须改与增量 diff；结论写 `<批次>.review.md` |
 | 静态检查 | `python3 -I <skill>/scripts/check.py --repo <root> [--base <rev>] [--parent-code <编号>] [--runs <dir>] [--out <diff>] [--json]` | 不花 token 判审核档位，列出未提交、AI 署名、本批残留的分身分支、作者、CI/门禁、删断言、新跳过，生成 `-W`（过大退回 `-U15`）diff |
 | 状态与列表 | `<skill>/scripts/status.sh [编号 \| 组编号 \| list]` | 查本组、某次运行、某组或所有组 |
@@ -41,7 +41,7 @@
 
 ## 中途沟通
 
-- **任务提问：** 遇到只能人拍板的事，干活的会话会把能做的做完，问题写到 `<批次>.ask.md` 后结束。技术问题老板直接答，用户看得出区别的取舍问用户；回答写到 `<批次>.answer.md`，跑 `agy-run.sh <批次> --answer`。
+- **任务提问：** 干活的提了问，脚本先让它按自己的建议定。必须用户点头的（删用户数据、改门禁或 CI 上限、放宽白名单、说明写明要用户定的）不做，写到 `<批次>.ask.md`，不受影响的批接着跑，跑完在结论里列出来；要等答案才能做的批会先拿下来。用户的回答写到 `<批次>.answer.md`，跑 `agy-run.sh <批次> --answer`。
 - **插话：** 跑 `tell.sh <编号> '<内容>'`（不直接写文件），它做完手上这一项、提交后会看并写进汇报。
 
 ## 设置项（友好名 / 环境变量 / 默认）
@@ -53,7 +53,7 @@
   - `worker` / `AGY_WORKER` / `agy`（`agy`）；`worker-model`、`worker-effort` / `auto`
   - 模型 `auto`：agy 的 planner/reviewer 用 `gemini-4-carbon-high`，worker 用 `gemini-helium-xhigh`；claude/codex 不传模型参数。强度 `auto`：agy 跟模型后缀，claude 用 `xhigh`，codex 不传。换工具时，该角色的模型和强度自动回 `auto`。
 - **并发：** `mode`（整机 `gentle|balanced|extreme`，默认 `balanced`）、`heavy`（整机 `auto` 或 `1–32`）、`workers`（`auto` 或 `1–32`）、`solo-wait`（整机 `auto` 默认 60s 或 `0–600`）、`mem-floor`（整机 `auto` 或 `10–90`）、`cpu-floor`（整机 `auto` 或 `0–90`）。
-- **流程：** `self-check`（`AGY_SELF_CHECK`，`on|off`，默认 `on`，首批干完先自查一遍再送审）、`fix-rounds`（照审核意见自动返工几轮，还没好再换一次做法，`0–3`，默认 `2`，`0` 不自动返工）、返工上限 `AGY_FIX_TOTAL`（每批，默认 `4`；不在设置界面，只认环境变量和 `config.zsh`）、`boss-context`（默认 `150000`，超过只提醒，`0` 关闭）、`worker-context`（`AGY_WORKER_CONTEXT`，默认 `200000`，`0` 不限，最大 `500000`）、`worker-budget`（`AGY_WORKER_BUDGET`，默认 `3000000`，`0` 不限）、`idle`（默认 `30` 分钟）、`ask-effort`（`auto` = `high`，或探针支持的推理强度）。
+- **流程：** `self-check`（`AGY_SELF_CHECK`，`on|off`，默认 `on`，首批干完先自查一遍再送审；关掉以后，汇报缺证据时仍会先补上）、`fix-rounds`（照审核意见自动返工几轮，还没好的带进下一批开头先补，`0–3`，默认 `1`，`0` 不自动返工）、返工上限 `AGY_FIX_TOTAL`（每批，默认和 `fix-rounds` 一样，`fix-rounds` 是 `0` 时为 `4`；设得更大时，返工没好会先重新出方案、开新会话换个做法再改一轮；不在设置界面，只认环境变量和 `config.zsh`）、`boss-context`（默认 `150000`，超过只提醒，`0` 关闭）、`worker-context`（`AGY_WORKER_CONTEXT`，默认 `200000`，`0` 不限，最大 `500000`）、`worker-budget`（`AGY_WORKER_BUDGET`，默认 `3000000`，`0` 不限）、`idle`（默认 `30` 分钟）、`ask-effort`（`auto` = `high`，或探针支持的推理强度）。
 - **界面：** `lang`（整机 `auto|en|zh`）。
 - **兼容：** `agy-model`、`agy-effort` 等于 worker；`claude-model`、`codex-model` 及对应强度在 `planner` 正好是那个工具时等于 planner。老设置文件、老环境变量、`config.zsh` 继续有效。
 

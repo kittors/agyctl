@@ -97,6 +97,10 @@ else
   PROMPT="$(<"$SKILL/references/codex-rules.md")"$'\n\n'
   # 返工换方案只要方案本身，返工说明由 agy-run.sh 写，不用再拆批次
   (( IS_INLINE )) || PROMPT+="$BATCH_RULE"$'\n\n'
+  # 有总清单时，每批说明都要写对应哪几条，不写派不出去
+  if (( ! IS_INLINE )) && [[ -s $STATE/goal.md ]]; then
+    PROMPT+="整件事的总清单在下面。每批说明第二行写「对应总清单：<做完这批就能打勾的序号>」，只做了一部分的写「3（部分）」，都不相关写「无」；没打勾的都要有批次管到。"$'\n\n'"$(<"$STATE/goal.md")"$'\n\n---\n\n'
+  fi
   PROMPT+="$(<"$Q")"
 fi
 

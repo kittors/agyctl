@@ -4705,7 +4705,7 @@ def _render_detail(state, ov, screen, h, w, ox, cw, lang):
             parts = [(dur_txt, "dim")]
     else:
         if r.get("stopped"):
-            w_txt, w_st = _tr("st.stopped", lang), "dim"
+            w_txt, w_st = _clean_title(status.stopped_word(r, lang)), "dim"
         elif r.get("ask") == "1":
             w_txt, w_st = _tr("st.ask", lang), "warn"
         elif r.get("st") == "gone":
@@ -5557,7 +5557,7 @@ def execute_actions(state, actions, async_refresh=None):
             info = stop.describe_target(act["code"], lang=lang)
             state, _ = handle_event(state, {"type": "stop_info", "result": info})
         elif atype == "do_stop":
-            res = stop.stop_run(act["code"], lang=lang)
+            res = stop.stop_run(act["code"], lang=lang, source="agyctl dashboard")
             state, more = handle_event(state, {"type": "stop_done", "result": res})
             if more:
                 state = execute_actions(state, more, async_refresh=async_refresh)

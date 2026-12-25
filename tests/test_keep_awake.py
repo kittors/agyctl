@@ -148,7 +148,7 @@ class KeepAwakeTest(unittest.TestCase):
                     break
 
         with open(os.path.join(self.state, "nocaf.md"), "w", encoding="utf-8") as f:
-            f.write("no caffeinate brief\n")
+            f.write("no caffeinate brief\n" + helpers.CASES)
         env = helpers.clean_env(self.home, extra={"AGY_POLL": "0.1", "PATH": no_caf_bin})
         r = subprocess.run(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "nocaf"],

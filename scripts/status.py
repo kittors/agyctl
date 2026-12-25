@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activity  # noqa: E402
 import boss_info  # noqa: E402
 import gate  # noqa: E402
+import goal  # noqa: E402
 import i18n  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
@@ -337,6 +338,12 @@ def quiet_note(r, runs=None, now=None, lang=None):
     return " · " + i18n.t("doing.idle", cur_lang, dur=d_txt) if cur_lang == "zh" else f" · idle {dur(q)}"
 
 
+def stopped_word(r, lang=None):
+    """已停掉，知道是谁停的就写上。"""
+    by = r.get("stopped_by")
+    return i18n.t("st.stopped_by", lang, by=by) if by else i18n.t("st.stopped", lang)
+
+
 def state_word(r, brief=False, runs=None, now=None, lang=None):
     cur_lang = i18n.resolve_lang(lang)
     now = time.time() if now is None else now
@@ -365,7 +372,7 @@ def state_word(r, brief=False, runs=None, now=None, lang=None):
     if cur_lang == "zh":
         word = i18n.t("st.done", cur_lang) if rc == "0" else (i18n.t("st.interrupted", cur_lang) if rc == "130" else i18n.t("st.failed_rc", cur_lang, rc=rc))
         if r.get("stopped"):
-            word = i18n.t("st.stopped", cur_lang)
+            word = stopped_word(r, cur_lang)
         if r.get("ask") == "1":
             word = i18n.t("st.ask", cur_lang)
         took = num(r.get("end")) - (num(r.get("run")) or num(r.get("start")) or num(r.get("end")))
@@ -376,7 +383,7 @@ def state_word(r, brief=False, runs=None, now=None, lang=None):
         return s
     word = "done" if rc == "0" else ("interrupted" if rc == "130" else f"failed exit={rc}")
     if r.get("stopped"):
-        word = "stopped"
+        word = stopped_word(r, "en")
     if r.get("ask") == "1":
         word = "waiting for answer"
     took = num(r.get("end")) - (num(r.get("run")) or num(r.get("start")) or num(r.get("end")))
@@ -930,6 +937,12 @@ def format_project(cwd=None, lang=None):
     else:
         mode = i18n.t("cli.status.project_normal", cur_lang)
     lines = [i18n.t("cli.status.project", cur_lang, name=os.path.basename(root), mode=mode)]
+    every = goal.items(state)
+    if every:
+        todo = [f"{no} {text}" for no, done, text in every if not done]
+        left = ("；" if cur_lang == "zh" else "; ").join(todo[:3]) + ("…" if len(todo) > 3 else "")
+        lines.append(i18n.t("cli.status.goal", cur_lang, done=len(every) - len(todo), total=len(every))
+                     + (i18n.t("cli.status.goal_left", cur_lang, text=left) if todo else ""))
     log = git("-C", root, "--no-optional-locks", "log", "-3", "--format=  %h %cd %<(50,trunc)%s",
               "--date=format:%m-%d %H:%M").rstrip()
     if log:

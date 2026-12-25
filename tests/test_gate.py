@@ -1646,7 +1646,7 @@ print(json.dumps({
 
     def _run_batch(self, batch, extra_env=None):
         with open(os.path.join(self.state, f"{batch}.md"), "w", encoding="utf-8") as f:
-            f.write("做限流测试\n")
+            f.write("做限流测试\n" + helpers.CASES)
         merged = {"AGY_POLL": "0.1", "AGY_GATE_POLL": "0.1"}
         if extra_env:
             merged.update(extra_env)
@@ -1716,7 +1716,7 @@ print(json.dumps({
         until = int(now + 6.0)
         write_json(gate.quota_path(self.home), {"at": int(now), "until": until, "n": 1, "what": "RESOURCE_EXHAUSTED/8"})
         with open(os.path.join(self.state, "qw1.md"), "w", encoding="utf-8") as f:
-            f.write("限流等待测试\n")
+            f.write("限流等待测试\n" + helpers.CASES)
         env = helpers.clean_env(self.home, path_prefix=[self.bin_dir], extra={"AGY_POLL": "0.1", "AGY_GATE_POLL": "0.1", "FAKE_MODE": "ok"})
         p = subprocess.Popen(
             ["zsh", os.path.join(helpers.SCRIPTS_DIR, "agy-run.sh"), "qw1"],

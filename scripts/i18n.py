@@ -57,6 +57,7 @@ MESSAGES = {
     "st.starting": ("starting", "启动中"),
     "st.done": ("done", "做完了"),
     "st.stopped": ("stopped", "已停掉"),
+    "st.stopped_by": ("stopped by {by}", "已停掉（{by} 停的）"),
     "st.failed": ("failed", "出错了"),
     "st.failed_rc": ("failed ({rc})", "出错了（{rc}）"),
     "st.interrupted": ("interrupted", "已中断"),
@@ -320,8 +321,8 @@ MESSAGES = {
         "一个任务同时最多拆几个分身",
     ),
     "set.desc.fix-rounds": (
-        f"Auto rework rounds on review fail, then one re-planned try ({settings.FIX_ROUNDS_RANGE[0]}-{settings.FIX_ROUNDS_RANGE[1]})",
-        "审核不通过时先自动返工几轮，还没好再换一次做法（0 表示不自动返工）",
+        f"Auto rework rounds on review fail; what's left opens the next batch ({settings.FIX_ROUNDS_RANGE[0]}-{settings.FIX_ROUNDS_RANGE[1]})",
+        "审核不通过时自动返工几轮，还没好的带进下一批开头先补（0 表示不自动返工）",
     ),
     "set.desc.boss-context": (
         "Remind the boss to read less past this many context tokens (0 disables)",
@@ -838,6 +839,8 @@ MESSAGES = {
     "cli.status.project_auto": ("full-auto ({info})", "完全放权（{info}）"),
     "cli.status.project_normal": ("normal (approval needed to merge/release)", "普通（合并、发版需点头）"),
     "cli.status.recent_commits": ("Recent commits:", "最近提交："),
+    "cli.status.goal": ("Checklist: {done}/{total} done", "总进度：{done}/{total}"),
+    "cli.status.goal_left": (", next: {text}", "，还剩：{text}"),
     "cli.status.uncommitted": ("Uncommitted changes: {n}", "未提交改动：{n}"),
     "cli.status.detail_head": (
         "{code} ({kind}) {batch} · group {group}{tag} · project {proj}{via}",

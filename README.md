@@ -54,7 +54,11 @@ The work itself is done by Antigravity's `agy` command line in detached processe
 
 - **Four roles.** Boss, planner, reviewer and worker each have their own tool, model and reasoning effort.
 - **Reviews that explain the fix.** Every blocking issue comes with its cause, how to fix it, where else the same cause applies, and how to tell it's fixed. Suggestions alone never trigger rework.
-- **Rework that ends.** The worker gets two rounds to apply the review. If that isn't enough, the planner looks for the cause again and the work is redone a different way. Anything still broken goes on a leftover list, and the next task starts.
+- **No evidence, not done.** The boss or the planner writes the test cases first. Every case has to point to a test, a number or a screenshot, and anything users touch is run for real. A script checks that the tests really ran and the screenshots exist, and gaps are filled in before the review starts.
+- **Rework that ends.** Reviews only send work back for serious problems, and the worker gets one round to fix them. Whatever is still open goes to the top of the next batch, or into a cleanup batch of its own if there is a lot of it or it's serious, so the task keeps moving. Small flaws are collected in a list and fixed together at the end.
+- **Large work is cut down.** A batch is capped at about 1,200 changed lines. What doesn't fit is queued as the next batch automatically.
+- **No waiting for you.** When the worker has a question, it goes with its own recommendation and says so in the report. Only things like deleting data, changing gates or CI limits, or loosening an allowlist are left for you to approve. The rest carries on, and you're asked once at the end.
+- **Overall progress.** Work that takes several batches starts with a checklist, ticked off as batches pass. Three batches without progress means a change of approach, and once everything is ticked the list is closed.
 - **Parallel forks.** A worker can split a large task between several forks, each in its own git worktree, and merge the results.
 - **Read-only questions.** `/agy ask` sends a question about code or logs to a cheaper model and returns a short answer.
 
@@ -215,7 +219,7 @@ Your version, and shortcuts to star the project, report a problem, suggest a fea
 ## How it works
 
 <p align="center">
-  <img src="docs/images/flow-en.svg" width="100%" alt="You give the boss a goal. The boss sends a brief to the worker, which can split the work between forks. A static check and the reviewer follow. The reviewer sends rework back to the worker and a short verdict to the boss. The planner steps in for hard problems, or when two rounds of rework were not enough." />
+  <img src="docs/images/flow-en.svg" width="100%" alt="You give the boss a goal. The boss sends a brief to the worker, which can split the work between forks. A static check and the reviewer follow. The reviewer sends rework back to the worker and a short verdict to the boss. The planner steps in for hard problems, and for whatever is still open at the end." />
 </p>
 
 | Role | Default | What it does |
@@ -231,7 +235,7 @@ The planner and reviewer can also run on `codex` or `claude`, or be handled by t
 2. **Work.** The worker codes, tests and commits locally, then goes over its own work once against the criteria and fixes what it finds. `git push` is blocked while it runs.
 3. **Check.** A script lists facts such as uncommitted files, deleted assertions and newly skipped tests.
 4. **Review.** Changes of up to 200 source lines that don't touch the UI, CI, permissions or data get a quick review, with a lighter model when the reviewer is `agy`. Everything else gets a full one.
-5. **Verdict.** The result is a pass, rework, or a question for the boss. Rework goes straight back to the worker, up to four rounds per task.
+5. **Verdict.** The result is a pass, rework, or a question for the boss. Rework goes straight back to the worker, for one automatic round by default.
 
 ### What a review says
 
@@ -320,7 +324,7 @@ These are the ones you're most likely to change:
 | `planner-effort`, `reviewer-effort`, `worker-effort` | `auto` | The reasoning effort for that role |
 | `mode` | `balanced` | How much of the machine tasks may use: `gentle`, `balanced` or `extreme` |
 | `self-check` | `on` | The worker goes over its own work once before review; `off` skips this |
-| `fix-rounds` | `2` | Rework rounds before trying a different approach; `0` turns automatic rework off |
+| `fix-rounds` | `1` | Rework rounds before what's left moves to the next batch; `0` turns automatic rework off |
 | `worker-budget` | `3000000` | Tokens a batch may use before it is told to wrap up; `0` means no limit |
 | `lang` | `auto` | Interface language: `en`, `zh` or the system language |
 
@@ -418,7 +422,7 @@ agyctl never signs in for you and never reads the login. It only turns on a swit
 
 <br/>
 
-It can't go on forever: after two rounds the planner looks for the cause again, the work is redone once in a different way, and then the task moves on. What's still open is in `leftover.md` in the task folder and in the final summary. If this happens often, the acceptance criteria are usually too vague. The review page of the task shows what the reviewer was missing.
+It can't go on forever: by default there is one round of rework. What's still open gets one more try, at the top of the next batch or in a cleanup batch of its own, and then the task moves on. Anything left is in `leftover.md` in the task folder and in the final summary, and flaws that don't affect use are in `minor.md`. If this happens often, the acceptance criteria are usually too vague. The review page of the task shows what the reviewer was missing.
 
 </details>
 

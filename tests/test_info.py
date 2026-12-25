@@ -1,4 +1,5 @@
 """老板信息采集、标题提取、上下文提醒、update_steps 待办、优先级与 agyctl boss 测试。"""
+import datetime
 import json
 import os
 import subprocess
@@ -396,6 +397,37 @@ class BossInfoTest(unittest.TestCase):
         r_last = self._run_py(BOSS_INFO_PY, ["last", "--json"])
         self.assertEqual(r_last.returncode, 0, r_last.stderr)
         self.assertEqual(json.loads(r_last.stdout)["boss_model"], "gpt-6.3-astra")
+
+    def test_boss_calls_per_batch_hint(self):
+        """老板会话最近十来批平均每批调了几次；返工批不算批数，同一次回复记成几行只算一次。"""
+        sid, runs = "claude-calls-01", os.path.join(self.home, "runs")
+        os.makedirs(runs, exist_ok=True)
+        now = int(time.time())
+        for i, extra in enumerate(("", "", "", "fix_of=a1\n")):
+            with open(os.path.join(runs, f"a{i + 1}.rec"), "w", encoding="utf-8") as f:
+                f.write(f"kind=agy\nrole=lead\nby={sid}\nstart={now - 900 + i}\n{extra}")
+
+        def put(n):
+            at = datetime.datetime.fromtimestamp(now - 60, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            old = {"type": "assistant", "timestamp": "2020-01-01T00:00:00.000Z", "message": {"id": "old", "usage": {}}}
+            rows = [{"type": "assistant", "timestamp": at, "message": {"id": f"m{i // 2}", "usage": {}}} for i in range(n * 2)]
+            path = os.path.join(self.projects, "p", sid + ".jsonl")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.writelines(json.dumps(x, separators=(",", ":")) + "\n" for x in [old, *rows])
+
+        def hint(code="a3", lang="zh"):
+            return boss_info.calls_hint(code, home=self.home, projects_dir=self.projects, lang=lang)
+
+        put(18)
+        self.assertEqual(boss_info.boss_calls("a3", home=self.home, projects_dir=self.projects), (18, 3))
+        self.assertEqual(hint(), "")
+        put(21)
+        self.assertIn("最近 3 批平均每批调用 7 次（目标 6 次以内）", hint())
+        self.assertIn("averaged 7 calls per batch", hint(lang="en"))
+        os.remove(os.path.join(runs, "a2.rec"))
+        self.assertEqual(hint(), "", "不到 3 批看不出什么")
+        self.assertEqual(hint("a99"), "")
 
     def test_context_tokens_and_hint(self):
         sid = "claude-ctx-0001"

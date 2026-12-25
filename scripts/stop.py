@@ -1,6 +1,6 @@
 """停掉一次 agy 或 codex（看过确认请求、确认卡死后才用），连同它正在跑的分身。
 提供不打印的 describe_target、stop_run 函数供 agyctl 复用。
-登记里记下 stopped；停完打印续接的命令，接着同一个会话做，已经做的不白费。分身的工作目录和分支都留着。
+登记里记下 stopped 和 stopped_by（是哪个会话、终端还是界面停的）；停完打印续接的命令，接着同一个会话做，已经做的不白费。分身的工作目录和分支都留着。
 用法：stop.py <编号>"""
 import os
 import signal
@@ -126,8 +126,8 @@ def describe_target(code, home=None, lang="en"):
     }
 
 
-def stop_run(code, home=None, timeout=15.0, lang="en"):
-    """停掉目标、正在跑的分身、审核子记录及 next= 后续链，不打印。返回结构化结果。"""
+def stop_run(code, home=None, timeout=15.0, lang="en", source=None):
+    """停掉目标、正在跑的分身、审核子记录及 next= 后续链，不打印。返回结构化结果。source 是谁停的，不传就看当前会话。"""
     cur_lang = i18n.resolve_lang(lang)
     info = describe_target(code, home=home, lang=cur_lang)
     if not info["ok"]:
@@ -138,9 +138,10 @@ def stop_run(code, home=None, timeout=15.0, lang="en"):
     targets = [r] + list(info.get("extra_targets") or [])
     seen_pids = set()
     now = int(time.time())
+    by = source or session.source_label(session.who(register=False))
     # 先全部记上 stopped 再发信号：agy-run.sh 靠它分清是用户要停，还是被 Claude Code 重启带停的
     for k in targets:
-        add(k["code"], f"stopped={now}", home=home)
+        add(k["code"], f"stopped_by={by}\nstopped={now}", home=home)
     for k in targets:
         pid = str(k.get("pid") or "").strip()
         if pid and pid not in seen_pids:
