@@ -44,10 +44,11 @@ def waited(unread, now=None):
     """最早一段没看过的插话等了多少秒；看不出时间是 0。"""
     now = time.time() if now is None else now
     try:
-        t = time.strptime(f"{time.localtime(now).tm_year}-{unread[0][3:14]}", "%Y-%m-%d %H:%M")
+        year = time.localtime(now).tm_year
+        ago = [now - time.mktime(time.strptime(f"{y}-{unread[0][3:14]}", "%Y-%m-%d %H:%M")) for y in (year, year - 1)]
     except (IndexError, ValueError):
         return 0
-    return max(0, now - time.mktime(t))
+    return max(0, ago[1] if ago[0] < -86400 else ago[0])  # 只记了月日：跨年时是去年写的
 
 
 def send_message(code, text, who=None, source=None, home=None, lang="en"):

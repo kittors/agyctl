@@ -13,6 +13,7 @@ sys.path.insert(0, helpers.SCRIPTS_DIR)
 import check  # noqa: E402
 import review_packet as rp  # noqa: E402
 import session  # noqa: E402
+import tell  # noqa: E402
 
 
 def _git(repo, *args):
@@ -81,6 +82,7 @@ class ReviewPacketTest(unittest.TestCase):
         with open(f"{runs}/a7.steps", "w", encoding="utf-8") as f:
             f.write(json.dumps({"i": "1", "t": at, "d": f"read_file {box}"}) + "\n"
                     + json.dumps({"i": "2", "t": at + 3600, "d": f"read_file {self.state}/c.inbox.md"}) + "\n")
+        os.utime(box, (at + 600, at + 600))  # 不写死的话，结果会跟着跑测试的钟点和时区变
         got = rp.told_block(self.state, "b-fix1", "a7", runs)
         self.assertIn("门禁挪到合并线", got)
         self.assertIn("\n看过的\n", got)
@@ -90,6 +92,8 @@ class ReviewPacketTest(unittest.TestCase):
         os.utime(box, (at, at))
         self.assertIn("没看过的", rp.told_block(self.state, "b-fix1", "a7", runs), "来了以后又看过")
         self.assertFalse(os.path.exists(box))
+        new_year = time.mktime(time.strptime("2027-01-01 00:20", "%Y-%m-%d %H:%M"))
+        self.assertEqual(tell.waited(["## 12-31 23:50 from terminal\n"], new_year), 1800, "跨年也算得对")
         os.remove(f"{self.state}/c.inbox.md.read")
         self.assertFalse(rp.told_block(self.state, "c", "a7", runs), "没插过话就不附")
 
