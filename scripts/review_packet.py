@@ -223,6 +223,15 @@ ACCEPT = """
 - 汇报里的「没测」：确实要真机、真实账号、付费服务的不判返工，在「需要老板看」里照写一条 `- 没测：…`；现在的条件能测却没测的，算类别 4。"""
 
 
+TIDY = """
+---
+## 这一批是交付前收尾
+只看两件事，和上面的判定规则不一样的以这里为准：
+- 说明里列出来的改好没有。已经不成立的、确实做不到并写清原因的，不算没改。
+- 有没有把原来能用的弄坏，有没有越权、泄漏、丢数据。
+不要去找新的小毛病。碰巧看见的写进建议，会留到下一版，不为它返工，也不再另开一批；会让人用不了的照旧算必须改。"""
+
+
 def book_block(root):
     """错题本：写教训时对着它，同一类错才数得到一起。"""
     text = lessons.show(root)
@@ -241,8 +250,11 @@ def build(a):
     brief, report = read_limited(a.brief, 20000), read_limited(a.out, 20000)
     parts = [read_limited(os.path.join(a.skill, "references", "review-rules.md"), 12000)]
     parts.append(f"\n---\n## 审核档位\n{a.tier}（{a.tier_reason}）")
+    tidy = rework.TIDY_RE.search(rework.batch_of(a.state, a.batch))
     if goal.is_accept(rework.batch_of(a.state, a.batch)):
         parts.append(ACCEPT)
+    elif tidy:
+        parts.append(TIDY)
     if a.rereview:
         prev_must = "\n".join(rework.must_fix(a.prev_review)) or "（见上一轮审核文件）"
         parts.append(
@@ -268,7 +280,7 @@ def build(a):
     parts.append("\n---\n" + changes)
     shots = find_shots(a.root, a.state, a.batch, (brief, report))
     parts.append("\n---\n## 截图路径\n" + ("\n".join(f"- {p}" for p in shots) if shots else "无"))
-    if shots:
+    if shots and not tidy:
         parts.append("\n" + ui_checklist(a.skill))
     if a.reviewer == "claude":
         parts.append("\n只能读文件和查资料，不能运行命令。")

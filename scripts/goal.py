@@ -2,7 +2,7 @@
 老板写在 <状态目录>/goal.md，第一行标题，下面每行「- [ ] 1. 要做的事」；批次说明里写「对应总清单：1、3」，
 做完这批还不能打勾的写「3（部分）」，不在总清单里的写「无」。没有 goal.md 就什么都不管。
 goal.md 里还有两节：「## 用户原话」一句一行，写明对应清单哪几条；「## 总验收」写全部做完后怎么从头用一遍。
-清单做完后脚本自己接着排：先收遗留和看得见的小毛病（<批次>-final-tidy），再把整个成品用一遍（<批次>-final-check）。
+清单做完后脚本自己接着排：先收遗留和看得见的小毛病（<批次>-final-tidy，只收一轮），再把整个成品用一遍（<批次>-final-check）。
 用法：
   goal.py note <状态目录> <批次>   这一批有结论了：该打勾的打勾，记一笔账，打印总进度；
       连着几批没往前时，第一行是 stuck，后面写怎么办；没有总清单就不打印
@@ -302,7 +302,9 @@ def _closing(state, batch):
     bad = ([f"清单第 {'、'.join(still)} 条没做完"] if still else []) + (
         [f"{'、'.join(left)} 还有没改好的，见 {rework._left_path(state)}"] if left else []) + (
         [f"还有 {n} 条小毛病，见 {os.path.join(state, 'minor.md')}"] if n else [])
-    head = "做到头了，还差：" + "；".join(bad) if bad else "总验收过了，可以交付"
+    late = len(re.findall(r"(?m)^[-*•] (?!\W*看不见)", rework._read(os.path.join(state, "next.md"))))
+    head = ("做到头了，还差：" + "；".join(bad) if bad else "总验收过了，可以交付") + (
+        f"。收尾时又看到 {late} 条看得见的小毛病，没改，留到下一版（{os.path.join(state, 'next.md')}）" if late else "")
     return (head + "。告诉用户时逐句对照原话：做到了没有、在哪看；" + ("还差的、" if bad else "") + "没测的照实写"
             + (f"。没测 {len(skip)} 条：" + "；".join(x[:60] for x in skip[:3]) + ("…" if len(skip) > 3 else "") if skip else ""))
 
@@ -321,18 +323,20 @@ def wrap(state, batch=""):
         if is_accept(batch):
             rework.log(state, "goal", batch, "accept", "+", _title(state))
             return "", _closing(state, batch)
-        last = len(rows) if re.search(r"-final-tidy\d*$", batch) else max([i for i, r in enumerate(rows) if r[2] == "+" and r[1] != "accept"] or [-1])
+        last = len(rows) if rework.TIDY_RE.search(batch) else max([i for i, r in enumerate(rows) if r[2] == "+" and r[1] != "accept"] or [-1])
         if any(r[1] == "accept" for r in rows[last + 1:]):
             return "", ""
     root = _root_of(state, batch)
-    if not re.search(r"-final-tidy\d*$", batch):
+    # 收尾只收一轮：收过以后老板又派了补的批，剩下的写进总验收开头，不再另排一批收尾
+    since = max([i for i, r in enumerate(rows) if r[1] == "accept"] or [-1])
+    if not any(rework.TIDY_RE.search(n) for n, _, _ in rows[since + 1:]) and not rework.TIDY_RE.search(batch):
         name, ready = _name(state, root, "final-tidy")
         todo = "" if ready else _pending(state, name)
         if todo:
             _tidy(state, name, todo)
         if ready or todo:
             return name, f"清单做完了，接着收遗留和看得见的小毛病（{name}），再做总验收"
-    if not asked and len({n for n, _, _ in rows if not re.search(r"-final-tidy\d*$", n)}) == 1:
+    if not asked and len({n for n, _, _ in rows if not rework.TIDY_RE.search(n)}) == 1:
         # 整件事就一批：送审时已经对照原话真的用过，不再多跑一轮
         rework.log(state, "goal", batch, "accept", "+", _title(state))
         return "", _closing(state, root)

@@ -34,6 +34,7 @@ _AFTER_SUGGEST_RE = re.compile(r"^(?:#|---|(?:\*\*)?[^\s\-*•].{0,12}[：:])")
 _CUT_RE = re.compile(r"-(?:cut\d+|rest|final-tidy\d*|final-check\d*)$")
 _LAST_RE = re.compile(r"-(rest|final-tidy|final-check)\d*$")  # 这几种还没好就不再另排清理批
 _ACCEPT_RE = re.compile(r"-final-check\d*$")
+TIDY_RE = re.compile(r"-final-tidy\d*$")
 _UNSEEN_RE = re.compile(r"^\W*看不见")
 # 审核在「必须改」每条开头写的类别：2 越权泄漏，3 丢数据，1 里写了「改坏」的是原来能用的功能被改坏
 _SEVERE_RE = re.compile(r"^\W*(?:类别\s*)?[23](?!\d)|^[^\]】]*(?:改坏|越权|泄漏|丢数据)")
@@ -152,12 +153,15 @@ def derived(state, batch, text=""):
 
 def minor(state, batch, review):
     """小毛病攒进 minor.md：它本身就是一份批次说明，最后改个名就能派。说过的不重复记。
-    审核标了 [看不见] 的不影响用户，记进 next.md 留到下一版；没标的当成看得见。"""
+    审核标了 [看不见] 的不影响用户，记进 next.md 留到下一版；没标的当成看得见。
+    收尾批审出来的新毛病都进 next.md：再攒起来又要排一批收尾，收不完。"""
     seen, unseen, now = [], [], None
     for line in suggestions(review):
         if now is None or not line[0].isspace():
             now = unseen if _UNSEEN_RE.match(line) else seen
         now.append(line)
+    if TIDY_RE.search(batch_of(state, batch)):
+        seen, unseen = [], suggestions(review)
     for name, found in (("minor.md", seen), ("next.md", unseen)):
         path = os.path.join(state, name)
         text = _read(path) or _MINOR_HEAD
@@ -446,7 +450,7 @@ def passed(state, batch):
     small = os.path.join(state, "minor.md")
     n = len(re.findall(r"(?m)^[-*•] ", _read(small)))
     if n:
-        notes.append(f"攒了 {n} 条小毛病，见 {small}：交付前要改完，计划里的批都做完后把它改名成 <名>.md 派一批统一改，只改一次")
+        notes.append(f"攒了 {n} 条小毛病，见 {small}：交付前要改完，计划里的批都做完后把它改名成 <名>-final-tidy.md 派一批统一改，只改一次")
     return "\n".join(notes)
 
 

@@ -187,6 +187,23 @@ class GoalTest(unittest.TestCase):
         self.assertIn("还有 1 条小毛病", text)
         self.assertNotIn("可以交付", text)
 
+    def test_tidies_only_once_even_if_the_boss_adds_a_batch_after_it(self):
+        """收尾没过、老板又派一批补的：剩下的写进总验收开头，不再排第二批收尾。"""
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1、2")
+        self._batch("b", "3")
+        self._ran("a")
+        self._put("minor", rework._MINOR_HEAD + "\n### a\n- 按钮偏了\n")
+        self.assertEqual(self._ran("b")[0], "b-final-tidy")
+        goal.note(self.state, "b-final-tidy")  # 收尾改坏了东西，停下来交给老板
+        self._batch("c", "无")
+        self._put("minor", rework._MINOR_HEAD + "\n### c\n- 图标偏了\n")
+        name, _ = self._ran("c")
+        self.assertRegex(name, r"-final-check$")
+        self.assertIn("- 图标偏了", self._text(name))
+        rework._write(os.path.join(self.state, "next.md"), "### b-final-tidy\n- [看得见] 间距不齐\n- [看不见] 函数能拆\n")
+        self.assertIn("可以交付。收尾时又看到 1 条看得见的小毛病，没改", self._ran(name)[1], "没改的照实说")
+
     def test_single_batch_goal_is_not_checked_twice(self):
         self._put("goal", self.WHOLE)
         self._batch("a", "1、2、3")

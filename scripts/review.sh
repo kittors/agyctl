@@ -558,6 +558,9 @@ else:
                 continue
             body.append(x)
         norm_body, must_items, suggest_count = _normalize_sections(body)
+        # 写着通过、「必须改」里却有正式条目的，按返工算；「- 无」后面跟着说明的不算条目
+        if word == "通过" and any(re.match(r"\s*[-*•][\s*\[【]*类别\s*[1-5]", x) for x in must_items):
+            word = "返工"
         # 只有建议、没有必须改时不返工；必须改和建议都空着，多半格式写乱了，算问老板
         if word == "返工" and not must_items:
             if suggest_count > 0:

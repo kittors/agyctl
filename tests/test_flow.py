@@ -145,6 +145,9 @@ if role_kind == "review":
                 if "## 这一批是成品总验收" in prompt and not again and n < 6 else
                 "结论：通过\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n" + (
                     "建议（不返工）：\\n- [看得见] 按钮偏了（a.css:1）\\n- [看不见] 函数可以拆小（a.ts:9）\\n" if n < 3 else ""))
+    elif mode == "pass_but_must":
+        resp = ("结论：通过\\n必须改：\\n- [类别 1][验收 1] README.md:1 还缺一句\\n需要老板看：\\n- 无\\n" if n == 1 else
+                "结论：通过\\n必须改：\\n- 无\\n上一轮一条的复核：\\n- 第 1 条：已改好。\\n需要老板看：\\n- 无\\n")
     elif mode == "suggest_only_rework":
         sugs = "\\n".join(f"- 建议 {{i}}" for i in range(1, 13))
         resp = "结论：返工\\n必须改：\\n- 无\\n需要老板看：\\n- 无\\n建议（不返工）：\\n" + sugs + "\\n"
@@ -530,6 +533,15 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._models(), [("gemini-helium-high", False), ("gemini-4-neon-high", False)])
 
+    def test_pass_with_a_must_fix_item_is_reworked(self):
+        """第一行写通过、「必须改」里却有正式条目：照返工办；「- 无」后面跟着复核说明的还是通过。"""
+        self._write_brief("p-1")
+        r = self._run_batches("p-1", FAKE_WORK_COMMIT="1", FAKE_REVIEW_MODE="pass_but_must")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("结果：通过（返工 1 轮）", r.stdout)
+        self.assertIn("还缺一句", self._text("p-1-fix1.md"))
+        self.assertTrue(self._text("p-1.review.md").startswith("结论：返工"))
+
     def test_low_quota_moves_new_logic_batches_to_the_cheaper_model(self):
         """额度紧：新开工的逻辑批用 helium，界面批照旧，被退回的由 neon 返工；结论里写明为什么换。"""
         self._write_brief("q-1")
@@ -833,6 +845,9 @@ class FlowTest(unittest.TestCase):
         self.assertIn("- [看得见] 按钮偏了", work["w-2-final-tidy"])
         self.assertNotIn("函数可以拆小", work["w-2-final-tidy"])
         self.assertIn("0.2 「也要能退出」（清单 2）", work["w-2-final-check"])
+        tidy = [c["prompt"] for c in self._calls("review") if "## 这一批是交付前收尾" in c["prompt"]]
+        self.assertEqual(len(tidy), 1)
+        self.assertNotIn("## 这一批是成品总验收", tidy[0])
         checks = [c["prompt"] for c in self._calls("review") if "## 这一批是成品总验收" in c["prompt"]]
         self.assertEqual(len(checks), 2, "改完再验一次")
         self.assertIn("细审", checks[0])

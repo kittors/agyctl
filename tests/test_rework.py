@@ -270,6 +270,13 @@ class ReworkTest(unittest.TestCase):
         self.assertNotIn("拆小", self._text("minor.md"))
         self.assertIn("- [看不见] 函数可以拆小\n  位置：a.ts:9\n", self._text("next.md"))
         self.assertNotIn("图标", self._text("next.md"))
+        # 收尾批新提的都留到下一版，不再攒起来又排一批
+        self._briefs("b-1-final-tidy", "b-1-final-tidy-fix1")
+        before = self._text("minor.md")
+        for name in ("b-1-final-tidy", "b-1-final-tidy-fix1"):
+            rework.minor(self.state, name, review("- [看得见] 新看到的一处", "- [看不见] 又一个函数"))
+        self.assertEqual(self._text("minor.md"), before)
+        self.assertEqual(self._text("next.md").count("- [看得见] 新看到的一处"), 1)
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
             f.write("# 目标\n- [ ] 1. 甲\n")
         self.assertEqual(rework.passed(self.state, "b-1"), "", "有总清单的脚本自己收尾，不叫老板派")
