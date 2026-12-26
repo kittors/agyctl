@@ -1,7 +1,8 @@
 #!/bin/zsh
 # 重活全机排队（agy 里叫 agy-heavy）：经 gate.py 按本机余量排队放行，能并行就并行，内存紧时先等；
 # --solo 表示独占全机（在跑为 0 才放，它跑的时候不放别的）。gate.py 出任何意外自动退回旧单槽锁。
-# 退出码就是命令自己的退出码。用法：heavy.sh [--solo] <命令> [参数…]
+# 退出码就是命令自己的退出码；只有一种例外：干活的有还没看过的插话，先把插话给它看，命令不跑，退出码 75。
+# 用法：heavy.sh [--solo] <命令> [参数…]
 # 内存怎么算紧（旧锁兜底用）：压力严重（4）一直等；压力警告（2）时看 3 秒内的实时换页，明显在换页才等，最多等 10 分钟。
 # 整个脚本包在一对大括号里：zsh 先读完再执行，运行中改这个文件不会影响正在跑的那次。
 {
@@ -33,9 +34,27 @@ mem_tight() {
 # 等 agy 的脚本和 /agy status 靠它分清「在等别的任务」和「没动静」，前者不会被当成卡住。
 note_wait() { [[ -n ${AGY_CODE:-} && -f $RUNS/$AGY_CODE.rec ]] && print -r -- "wait=$1" >> "$RUNS/$AGY_CODE.rec"; return 0; }
 
+# 干活的跑重活前，先看有没有没看过的插话：等它自己想起来看，常常已经白跑了一大轮。
+# 先挪走再打印，同一段只拦一次；挪不动就照常跑，不会卡死。收进 .seen，审核也看得到。写到标准错误：标准输出常被收走
+INBOX=""
+[[ ${AGY_HEAVY_HELD:-} != 1 && -n ${AGY_STATE_DIR:-} && -n ${AGY_BATCH:-} ]] && INBOX=$AGY_STATE_DIR/$AGY_BATCH.inbox.md
+hand_notes() {
+  local got=$INBOX.$$
+  [[ -n $INBOX && -s $INBOX ]] || return 0
+  mv "$INBOX" "$got" 2>/dev/null || return 0
+  cat "$got" >&2
+  cat "$got" >> "$INBOX.seen" && rm -f "$got"
+  print -ru2 -- ""
+  print -ru2 -- "这条命令没有执行（退出码 75）：上面是刚到的插话，先照做；做完还需要跑，再跑一次同样的命令。原文在 $INBOX.seen，不用改名。"
+  exit 75
+}
+# 跑的时候来的插话只提醒，不改命令自己的退出码；没去看的，下次跑重活前会拦
+left_notes() { [[ -n $INBOX && -s $INBOX ]] && print -ru2 -- "来了新插话，接着做之前先看：$INBOX"; return 0; }
+
 # 已经在别的 heavy 里面（命令里又套了 heavy）就直接跑
 time_file=""
 if [[ ${AGY_HEAVY_HELD:-} != 1 ]]; then
+  hand_notes
   HL=$AGY_HOME/heavy.lock
   GATE=$SKILL/scripts/gate.py
   ROOT_DIR=${AGY_ROOT:-$PWD}
@@ -64,6 +83,7 @@ if [[ ${AGY_HEAVY_HELD:-} != 1 ]]; then
     done
   fi
   note_wait ""
+  hand_notes  # 排队的时候也可能来了插话
   export AGY_HEAVY_HELD=1
   integer use_time=0
   if [[ -x /usr/bin/time ]] && whence -p time >/dev/null 2>&1 && /usr/bin/time -l -o /dev/null true >/dev/null 2>&1; then
@@ -80,6 +100,7 @@ if [[ ${AGY_HEAVY_HELD:-} != 1 ]]; then
     if (( rc != 127 && rc < 128 )) && [[ -s $time_file ]]; then
       AGY_HOME=$AGY_HOME python3 -I "$GATE" record --root "$ROOT_DIR" --time "$time_file" -- "$@" >/dev/null 2>&1 || true
     fi
+    left_notes
     exit $rc
   fi
 fi
@@ -89,5 +110,6 @@ else
   "$@"
 fi
 rc=$?
+left_notes
 exit $rc
 }

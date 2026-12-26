@@ -350,6 +350,15 @@ class AgyctlFullTest(unittest.TestCase):
         self.assertIn("from terminal", content)
         self.assertIn("请先改测试", content)
 
+        # 看过改了名的先收进 .seen，不会被下一次改名盖掉
+        os.rename(inbox, inbox + ".read")
+        self._run(["tell", "a1", "第二段"])
+        os.replace(inbox, inbox + ".read")
+        self._run(["tell", "a1", "第三段"])
+        with open(inbox + ".seen", encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?s)请先改测试.*第二段")
+        self.assertFalse(os.path.exists(inbox + ".read"))
+
         # 标准输入传内容，以及排队中的 agy
         rq = self._run(["tell", "a2"], input_text="排队留言\n")
         self.assertEqual(rq.returncode, 0, rq.stderr)

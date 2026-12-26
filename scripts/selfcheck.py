@@ -103,6 +103,10 @@ def load_steps(path):
             continue
         if isinstance(j, dict) and "i" in j:
             out.setdefault(str(j["i"]), {}).update(j)
+    for s in out.values():
+        if s.get("c") == 75 or (s.get("o") or "").startswith("这条命令没有执行"):
+            s.pop("test", None)  # agy-heavy 先送插话，没有跑
+            s.pop("tests", None)
     return list(out.values())
 
 

@@ -9,6 +9,7 @@ import argparse
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
@@ -216,18 +217,42 @@ TOLD = """
 """
 
 
+def _settle(state, batch, code, runs):
+    """干活的看过、忘了改名的插话，收进 .seen 审核才看得到；它最后一次看过以后才来的留着。"""
+    inbox = os.path.join(state, batch + ".inbox.md")
+    if not code or not runs or not os.path.isfile(inbox):
+        return
+    steps = selfcheck.load_steps(os.path.join(runs, code + ".steps"))
+    looked = max([s.get("t") or 0 for s in steps if not s.get("x")
+                  and re.search(rf"read-inbox|/{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
+    every, at = os.path.getmtime(inbox) <= looked, time.strftime("%m-%d %H:%M", time.localtime(looked))
+    parts = re.split(r"(?m)^(?=## \d\d-\d\d \d\d:\d\d from )", rework._read(inbox))
+    old = [x for x in parts if every or x[3:14] <= at] if looked else []
+    if not "".join(old).strip():
+        return
+    os.remove(inbox)
+    for path, some in ((inbox + ".seen", old), (inbox, [x for x in parts if x not in old])):
+        if some:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("".join(some))
+
+
 def told_block(state, batch, code, runs):
     """插话改过这一批的范围：审核不知道的话，会把照做的退回来。返工批连原来那批收到的一起带上。"""
+    _settle(state, batch, code, runs)
     rec = session.load(os.path.join(runs, code + ".rec")) if code and runs else {}
     root = rework.batch_of(state, batch)
     try:
         files = [os.path.join(state, f) for f in os.listdir(state)
-                 if f.endswith(".inbox.md.read") and rework.batch_of(state, f[:-14]) == root]
+                 if f.endswith((".inbox.md.read", ".inbox.md.seen")) and rework.batch_of(state, f[:-14]) == root]
     except OSError:
         return ""
     out = []
     for path in sorted(files, key=os.path.getmtime):
-        parts = re.split(r"(?m)^## (\d\d-\d\d \d\d:\d\d) from (.+)$", read_limited(path, 6000))
+        text = rework._read(path)
+        if len(text) > 12000:  # 后说的为准，太长时留后面的
+            out.append(f"\n更早的插话见 {path}\n")
+        parts = re.split(r"(?m)^## (\d\d-\d\d \d\d:\d\d) from (.+)$", text[-12000:])
         for when, src, text in zip(parts[1::3], parts[2::3], parts[3::3]):
             if src.strip() == "agyctl":
                 continue  # 脚本发的用量提醒

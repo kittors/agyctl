@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import unittest
 
 from tests import helpers
@@ -70,6 +71,25 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertNotIn("用量上限", got)
         self.assertNotIn("别的批\n", got.split("###", 1)[1])
         self.assertIn("### 12-26 08:09 其他会话", rp.told_block(self.state, "b", "", ""), "查不到是谁派的，不当老板")
+        # 脚本送到的收在 .seen；看过没改名的，按步骤记录里最后一次看的时间算
+        os.rename(f"{self.state}/b.inbox.md.read", f"{self.state}/b.inbox.md.seen")
+        box = f"{self.state}/b-fix1.inbox.md"
+        with open(box, "w", encoding="utf-8") as f:
+            f.write("\n## 12-26 10:10 from terminal\n\n看过的\n\n## 12-26 10:30 from terminal\n\n没看过的\n")
+        self.assertNotIn("看过的", rp.told_block(self.state, "b-fix1", "a7", runs), "一次都没看过")
+        at = int(time.mktime(time.strptime("2026-12-26 10:20", "%Y-%m-%d %H:%M")))
+        with open(f"{runs}/a7.steps", "w", encoding="utf-8") as f:
+            f.write(json.dumps({"i": "1", "t": at, "d": f"read_file {box}"}) + "\n"
+                    + json.dumps({"i": "2", "t": at + 3600, "d": f"read_file {self.state}/c.inbox.md"}) + "\n")
+        got = rp.told_block(self.state, "b-fix1", "a7", runs)
+        self.assertIn("门禁挪到合并线", got)
+        self.assertIn("\n看过的\n", got)
+        self.assertNotIn("没看过的", got)
+        with open(box, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "## 12-26 10:30 from terminal\n\n没看过的\n", "没看过的留着")
+        os.utime(box, (at, at))
+        self.assertIn("没看过的", rp.told_block(self.state, "b-fix1", "a7", runs), "来了以后又看过")
+        self.assertFalse(os.path.exists(box))
         os.remove(f"{self.state}/c.inbox.md.read")
         self.assertFalse(rp.told_block(self.state, "c", "a7", runs), "没插过话就不附")
 

@@ -1296,6 +1296,65 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertIn("fallback-ok", r.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.home, "heavy.lock")))
 
+    def _notes(self, name, text=None):
+        path = os.path.join(self.home, name)
+        if text is None:
+            if not os.path.exists(path):
+                return None
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(text)
+
+    def test_heavy_hands_over_unread_notes_first(self):
+        """没看过的插话先送到面前，命令不跑；同一段只拦一次，不算进耗时，别的批的、套在里面的不拦。"""
+        env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
+        ran = os.path.join(self.home, "ran")
+        cmd = ["sh", "-c", f"echo x >> {ran}; exit 3"]
+        self._notes("b-1.inbox.md", "\n## 12-26 12:30 from terminal\n\n整套检查不用跑\n")
+        r = self._run_heavy(cmd, {**env, "AGY_BATCH": "b-1-web"})
+        self.assertEqual((r.returncode, r.stderr), (3, ""), "分身的批次名是自己的，不拿主批的插话拦它")
+        self.assertEqual(self._run_heavy(cmd, {**env, "AGY_HEAVY_HELD": "1"}).returncode, 3)
+        self.assertEqual(self._run_heavy(cmd).returncode, 3)
+        costs = os.path.join(gate.heavy_dir(self.home), "cost.json")
+        before = self._notes(costs)
+        r = self._run_heavy(cmd, env)
+        self.assertEqual((r.returncode, r.stdout), (75, ""))
+        self.assertIn("整套检查不用跑", r.stderr)
+        self.assertTrue(r.stderr.splitlines()[-1].startswith("这条命令没有执行"), "只看最后几行也知道没跑、去哪看原文")
+        self.assertIn("b-1.inbox.md.seen", r.stderr.splitlines()[-1])
+        self.assertEqual(len(self._notes("ran")), 6, "没有执行")
+        self.assertEqual(self._notes(costs), before)
+        self.assertIsNone(self._notes("b-1.inbox.md"))
+        r = self._run_heavy(cmd, env)
+        self.assertEqual((r.returncode, r.stderr), (3, ""), "同一段不拦第二次")
+        self._notes("b-1.inbox.md", "\n## 12-26 12:44 from terminal\n\n死线提前\n")
+        r = self._run_heavy(cmd, env)
+        self.assertEqual(r.returncode, 75)
+        self.assertNotIn("整套检查不用跑", r.stderr, "只给新的")
+        self.assertEqual(self._notes("b-1.inbox.md.seen").count("## 12-26"), 2, "都留着给审核看")
+        self.assertEqual([n for n in os.listdir(self.home) if n.startswith("b-1.")], ["b-1.inbox.md.seen"])
+
+    def test_heavy_notes_that_come_while_queued_or_running(self):
+        env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
+        box = os.path.join(self.home, "b-1.inbox.md")
+        r = self._run_heavy(["sh", "-c", f"echo 新的 > {box}; exit 4"], env)
+        self.assertEqual(r.returncode, 4, "跑的时候来的只提醒，退出码不变")
+        self.assertIn(f"来了新插话，接着做之前先看：{box}", r.stderr)
+        self.assertTrue(os.path.exists(box), "还没给它看过，不能算送到")
+        os.remove(box)
+        write_json(self.fake, {"level": 4, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
+        p = subprocess.Popen(["zsh", HEAVY_SH, "echo", "跑了"], env=self._env(env), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(p)
+        deadline = time.time() + 120
+        while time.time() < deadline and gate.ticket(p.pid, home=self.home) is None:
+            time.sleep(0.05)
+        self._notes("b-1.inbox.md", "不用跑了\n")
+        write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "out_mb": 0.0, "cap": 2, "cooldown": 0})
+        out, err = p.communicate(timeout=120)
+        self.assertEqual((p.returncode, "跑了" in out, "不用跑了" in err), (75, False, True), out + err)
+        self.assertIsNone(gate.ticket(p.pid, home=self.home), "名额要还回去")
+
     def test_heavy_exit_code_passthrough_and_ticket_cleanup(self):
         r = self._run_heavy(["sh", "-c", "exit 7"])
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)

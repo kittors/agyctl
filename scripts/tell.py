@@ -13,6 +13,15 @@ import i18n  # noqa: E402
 import session  # noqa: E402
 
 
+def put_away(inbox, path):
+    """看过的插话接到 <批次>.inbox.md.seen 后面，审核从那里看；path 是看过的那一份，收完就删。"""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    with open(inbox + ".seen", "a", encoding="utf-8") as f:
+        f.write(text)
+    os.remove(path)
+
+
 def send_message(code, text, who=None, source=None, home=None, lang="en"):
     """给某个在跑的 agy 追加插话，不打印。返回 ok、exit_code、message/error。"""
     cur_lang = i18n.resolve_lang(lang)
@@ -104,6 +113,8 @@ def send_message(code, text, who=None, source=None, home=None, lang="en"):
     else:
         src = "terminal"
     inbox = os.path.join(state, batch + ".inbox.md")
+    if os.path.exists(inbox + ".read"):
+        put_away(inbox, inbox + ".read")  # 干活的看完这一段又会改名成 .read，把上一份盖掉
     with open(inbox, "a", encoding="utf-8") as f:
         f.write(f"\n## {time.strftime('%m-%d %H:%M')} from {src}\n\n{text}\n")
     queued = bool(r.get("pid") and "run" not in r)
