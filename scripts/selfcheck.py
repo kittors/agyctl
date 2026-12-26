@@ -417,6 +417,9 @@ def main(argv):
             if miss:
                 print(f"{os.path.join(argv[1], b + '.md')} 缺：{'、'.join(miss)}")
         path = os.path.join(argv[1], "goal.md")
+        need = goal.unlisted(argv[1], argv[2:])
+        if need:
+            print(need)
         miss = [] if _before_upgrade(path) else goal.gaps(argv[1])
         if miss:
             print(f"{path} 缺：\n" + "\n".join("- " + x for x in miss))

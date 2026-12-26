@@ -195,8 +195,8 @@ def _left_path(state):
 
 
 def left_names(state, text=None):
-    """leftover.md 里还没补好的批次。"""
-    return [x.strip() for x in re.findall(r"(?m)^## ([^（(\n]+)", _read(_left_path(state)) if text is None else text)]
+    """leftover.md 里还没补好的批次。只认 _left_put 写的标题，老板手写的备忘不算批次。"""
+    return re.findall(r"(?m)^## ([^（\s]+)（\d\d-\d\d \d\d:\d\d，", _read(_left_path(state)) if text is None else text)
 
 
 def _left_put(text, batch, how, lines, review):

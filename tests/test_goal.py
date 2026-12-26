@@ -39,6 +39,58 @@ class GoalTest(unittest.TestCase):
         self.assertEqual((goal.note(self.state, "a"), goal.show(self.state), goal.sealed(self.state)), ("", "", False))
         self.assertFalse(os.path.exists(os.path.join(self.state, "ledger.tsv")))
 
+    def _done(self, *names):
+        for n in names:
+            self._put(n, f"# {n}\n")
+            with open(os.path.join(self.state, n + ".json"), "w", encoding="utf-8") as f:
+                f.write("{}")
+
+    def test_fourth_batch_needs_a_list(self):
+        self._put("d", "# 第四批\n")
+        self._done("a", "b", "b-fix1", "b-cut2", "b-rest", "c")
+        self.assertEqual(goal.unlisted(self.state, ["d"]), "", "有清单的不拦")
+        self._put("goal", "# 只有标题\n")
+        self.assertIn("一共 4 批", goal.unlisted(self.state, ["d"]))
+        for name in ("c-fix1", "c-cont", "c-rest"):
+            self._put(name, "# 接着做\n")
+            self.assertEqual(goal.unlisted(self.state, [name]), "", f"{name} 是同一批接着做")
+        self._put("x-final-tidy", rework._MINOR_HEAD)
+        self.assertEqual(goal.unlisted(self.state, ["x-final-tidy"]), "", "收尾批不拦")
+
+    def test_small_jobs_and_old_jobs_do_not_need_a_list(self):
+        os.remove(os.path.join(self.state, "goal.md"))
+        self._put("d", "# 新活\n")
+        self._done("a", "b")
+        self.assertEqual(goal.unlisted(self.state, ["d"]), "", "第三批还让派")
+        self._done("b-ui", "b-api")
+        for n in ("b-ui", "b-api"):
+            with open(os.path.join(self.state, n + ".run.txt"), "w", encoding="utf-8") as f:
+                f.write("")
+        self.assertEqual(goal.unlisted(self.state, ["d"]), "", "分身是一批拆开的，不另算")
+        self._done("c", "e", "f")
+        self.assertTrue(goal.unlisted(self.state, ["d"]))
+        for n in ("a", "b", "c"):
+            os.utime(os.path.join(self.state, n + ".json"), (1, 1))
+        self.assertEqual(goal.unlisted(self.state, ["d"]), "", "以前的活留下的不算")
+        for n in ("e", "f"):
+            os.remove(os.path.join(self.state, n + ".json"))
+        self._put("g", "# 又一批\n")
+        self.assertIn("一共 4 批", goal.unlisted(self.state, ["d", "e", "f", "g"]), "一次派四批也要")
+
+    def test_notes_written_by_hand_are_not_batches(self):
+        """老板在 leftover.md 里手写的备忘不算没修好的批，但收尾照样带上，没处理的也不能说可以交付。"""
+        self._put("leftover", rework._LEFT_HEAD + "\n## M3-PM-01（pm-lane-1，2026-12-25）\n- 甲\n\n## 老板记下的（2026-12-24）\n- 乙\n\n"
+                  "## b（12-25 10:00，返工 1 轮）\n- 丙\n审核：x\n\n## c（12-25 11:00，带进 d 补过一次还没好）\n- 丁\n审核：y\n")
+        self.assertEqual(rework.left_names(self.state), ["b", "c"])
+        self.assertIn("老板自己记的 2 段还没处理", goal._closing(self.state, "a"))
+        todo = goal._pending(self.state, "z-final-tidy")
+        for x in "甲乙丙丁":
+            self.assertIn(f"- {x}", todo)
+        self.assertEqual(self._text("leftover").count("带进：z-final-tidy"), 4)
+        self._put("z-final-tidy", "# 收尾\n")
+        rework.passed(self.state, "z-final-tidy")
+        self.assertFalse(os.path.exists(os.path.join(self.state, "leftover.md")), "收尾过了一起划掉")
+
     def test_targets_forms(self):
         self.assertEqual(goal.targets("- **对应总清单**：1、3（部分）, 12\n"), {"1": True, "3": False, "12": True})
         self.assertEqual(goal.targets("对应总清单：无\n"), {})

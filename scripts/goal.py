@@ -13,11 +13,13 @@ goal.md 里还有两节：「## 用户原话」一句一行，写明对应清单
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rework  # noqa: E402
 
 STUCK = 3  # 连着几批没往前就停下来换办法
+LIST_FREE, LIST_DAYS = 3, 3  # 最近几天派过几批以内，没有总清单也让派
 _ITEM_RE = re.compile(r"^(\s*(?:[-*•]\s*)?)(?:\[([ xX])\]\s*)?(\d+)[.、)]\s*(\S.*)$")
 _FOR_RE = re.compile(r"(?m)^\W*对应总清单(?:\*\*)?\s*[：:]\s*(.*)$")
 _INTO_RE = re.compile(r"^[\s>*-]*合到\**\s*[：:][\s*`]*([^\s<`*][^`*]*)")
@@ -71,6 +73,27 @@ def is_accept(batch):
 
 def _skipped(to):
     return re.match(r"(?:不用做|不需要)\s*[：:，,（(]?\s*\S", to)
+
+
+def unlisted(state, batches):
+    """没有总清单，新派的又是第 4 批以后：返回一句要补什么。只数最近几天的首批，旧活留下的不算；
+    返工、续做、切出来的、清理收尾的和分身不算，派的只有这些就不拦。"""
+    def first(b):
+        text = rework._read(os.path.join(state, b + ".md"))
+        return (text.strip() and not rework.derived(state, b, text)
+                and not os.path.exists(os.path.join(state, b + ".run.txt")))  # 有 run.txt 的是分身
+
+    new = [b for b in batches if first(b)]
+    if not new or items(state) or not os.path.isdir(state):
+        return ""
+    ran = [f[:-5] for f in os.listdir(state) if f.endswith(".json") and "." not in f[:-5]
+           and time.time() - os.path.getmtime(os.path.join(state, f)) < LIST_DAYS * 86400]
+    ran = [b for b in ran if b not in new and first(b)]
+    total = len(ran) + len(set(new))
+    if total <= LIST_FREE:
+        return ""
+    return (f"{_path(state)} 里没有清单条目：最近派的连这次一共 {total} 批，超过 {LIST_FREE} 批的必须有总清单，"
+            "不然看不到总进度，卡住了没人提醒，做完也不会自动收尾。现在补上再派：做完的写成 - [x] 1. …，剩下的一条一行写成 - [ ] 2. …；最后要合到别的分支的，标题下加一行「合到：<分支>」")
 
 
 def gaps(state):
@@ -254,14 +277,15 @@ def _name(state, root, kind):
 
 def _pending(state, name):
     """遗留和看得见的小毛病，挪进收尾批的说明里；没有就是空串。"""
+    # 老板手写的备忘也一起收
     left, out = re.findall(r"(?ms)^## [^（\n]+（.*?(?=^## |\Z)", rework._read(rework._left_path(state))), []
     small = os.path.join(state, "minor.md")
     flaws = rework._read(small).replace(rework._MINOR_HEAD, "").strip()
     if left:
         out += ["### 没改好的", "返工过还没好，说明原来的改法不对：先重新查清原因，换一种改法，写出能重现问题的测试再改。", "",
                 *("##" + re.sub(r"(?m)^带进：.*\n?", "", x).rstrip() + "\n" for x in left)]
-        for n in rework.left_names(state):
-            rework._into(state, n, name)
+        for x in left:
+            rework._into(state, x[3:x.index("（")], name)
     if re.search(r"(?m)^[-*•] ", flaws):
         out += ["### 看得见的小毛病", "已经不成立的跳过，汇报里写明。", "", re.sub(r"(?m)^### ", "#### ", flaws), ""]
         os.remove(small)
@@ -307,8 +331,10 @@ def _closing(state, batch, to=""):
     skip = list(dict.fromkeys(m.strip() for m in re.findall(r"(?m)^[\s\-*•]*没测\**[：:]\**\s*(\S.*)$", text)))
     left, still, small = rework.left_names(state), open_items(state), rework._read(os.path.join(state, "minor.md"))
     n = len(re.findall(r"(?m)^[-*•] ", small))
+    notes = len(re.findall(r"(?m)^## ", rework._read(rework._left_path(state)))) - len(left)
     bad = ([f"清单第 {'、'.join(still)} 条没做完"] if still else []) + (
         [f"{'、'.join(left)} 还有没改好的，见 {rework._left_path(state)}"] if left else []) + (
+        [f"老板自己记的 {notes} 段还没处理，见 {rework._left_path(state)}"] if notes else []) + (
         [f"还有 {n} 条小毛病，见 {os.path.join(state, 'minor.md')}"] if n else [])
     late = len(re.findall(r"(?m)^[-*•] (?!\W*看不见)", rework._read(os.path.join(state, "next.md"))))
     done = f"这条线做完了，还没总验收，等合到 {to} 后统一做" if to else "总验收过了，可以交付"

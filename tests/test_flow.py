@@ -441,6 +441,11 @@ class FlowTest(unittest.TestCase):
         with open(os.path.join(self.state, name), encoding="utf-8") as f:
             return f.read()
 
+    def _long_ago(self):
+        """当成以前的活派的：一条用例里派很多批、测的又不是总清单时用。"""
+        for f in glob.glob(os.path.join(self.state, "*.json")):
+            os.utime(f, (1, 1))
+
     def _already_cleaned(self, batch):
         """当成已经单独清理过：再没过就交给老板收口。"""
         with open(os.path.join(self.state, batch + "-rest.json"), "w", encoding="utf-8") as f:
@@ -518,8 +523,10 @@ class FlowTest(unittest.TestCase):
         """连续派批：模型没变接着同一会话，变了就新开；点名的照点名的；登记里记着是哪一档。"""
         for name, head in (("t-1", "难度：难"), ("t-2", "难度：普通"), ("t-3", "难度：简单"), ("t-4", ""), ("t-5", "干活模型：neon medium")):
             self._write_brief(name, f"# {name}\n{head}\n\n## 本批任务：测试功能\n\n完成小改动并提交。\n")
-        r = self._run_batches("t-1", "t-2", "t-3", "t-4", "t-5", FAKE_WORK_COMMIT="1")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for names in (("t-1", "t-2", "t-3"), ("t-4", "t-5")):
+            r = self._run_batches(*names, FAKE_WORK_COMMIT="1")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self._long_ago()
         self.assertEqual(self._models(), [
             ("gemini-4-neon-high", False), ("gemini-4-neon-high", True), ("gemini-helium-high", False),
             ("gemini-4-neon-high", False), ("gemini-4-neon-medium", False)])
@@ -760,6 +767,18 @@ class FlowTest(unittest.TestCase):
         # 不送审的由老板自己看，不拦
         self.assertEqual(self._run_batches("bare", "--no-review").returncode, 0)
 
+    def test_fourth_batch_without_a_list_is_refused(self):
+        for n in ("ls-1", "ls-2", "ls-3", "ls-4", "ls-3-fix1"):
+            self._write_brief(n)
+        self.assertEqual(self._run_batches("ls-1", "ls-2", "ls-3").returncode, 0)
+        ran = len(self._calls())
+        for args in (("ls-4",), ("ls-4", "--resume", "ls-3")):
+            r = self._run_batches(*args)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("goal.md 里没有清单条目：最近派的连这次一共 4 批", r.stdout)
+        self.assertEqual(len(self._calls()), ran, "一个都没派")
+        self.assertEqual(self._run_batches("ls-3-fix1", "--resume", "ls-3").returncode, 0, "同一批接着返工的照派")
+
     def test_brief_written_before_the_upgrade_still_runs(self):
         """升级时已经排着的说明没有用例：照常派，不停在半路。"""
         self._write_brief("old-1", cases=False)
@@ -974,6 +993,7 @@ class FlowTest(unittest.TestCase):
                 rev = f.read()
             self.assertTrue(rev.startswith("结论：问老板\n"), mode)
             self.assertIn(expect_word, rev, mode)
+            self._long_ago()
 
         # 超 80 行审核输出截断
         self._write_brief("b-long")
@@ -1880,6 +1900,7 @@ exec /bin/date "$@"
         self.assertFalse(os.path.exists(os.path.join(self.home, "runs", "a1.rec")))
 
         # 2. 中途停下（s2 的审核写了后面先停）：s3 不开，打印停在哪批、还剩哪几批、接着跑的命令
+        self._long_ago()
         for name in ("s1", "s2", "s3"):
             self._write_brief(name, f"## 本批任务：{name}\n\n完成 {name}。\n")
         rm = subprocess.run(
@@ -1897,6 +1918,7 @@ exec /bin/date "$@"
         self.assertEqual(len(work_calls), 2)
 
         # 审核只是有话跟老板说：不停，接着跑下一批
+        self._long_ago()
         for name in ("k1", "k2"):
             self._write_brief(name)
         rk = self._run_batches("k1", "k2", FAKE_REVIEW_MODE="ask_on:k1")
@@ -1904,6 +1926,7 @@ exec /bin/date "$@"
         self.assertIn(" 问老板（返工 0 轮", rk.stdout)
 
         # 3. agyctl stop 停掉其中一批，后面的也不再开
+        self._long_ago()
         import stop as stop_mod
         for name in ("st1", "st2"):
             self._write_brief(name, f"## 本批任务：{name}\n\n完成 {name}。\n")
