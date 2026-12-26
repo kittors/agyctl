@@ -364,7 +364,12 @@ class AgyctlFullTest(unittest.TestCase):
         self.assertNotIn("Unread", self._run(["status", "a1"]).stdout)
         # 看过改了名的先收进 .seen，不会被下一次改名盖掉
         os.rename(inbox, inbox + ".read")
+        now = int(time.time())
+        with open(steps, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"i": "901", "t": now - 60}) + "\n" + json.dumps({"i": "902", "t": now, "d": "$ read-inbox"}) + "\n")
         self._run(["tell", "a1", "第二段"])
+        os.utime(inbox, (now + 1, now + 1))
+        self.assertIn("Unread notes: 1", self._run(["status", "a1"]).stdout, "刚看完，同一分钟里又来的也算没读")
         os.replace(inbox, inbox + ".read")
         self._run(["tell", "a1", "第三段"])
         with open(inbox + ".seen", encoding="utf-8") as f:

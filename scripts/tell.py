@@ -36,7 +36,7 @@ def notes(state, batch, code, runs):
     looked = max([s.get("t") or 0 for s in selfcheck.load_steps(os.path.join(runs, code + ".steps")) if not s.get("x")
                   and re.search(rf"read-inbox|/{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
     at = time.strftime("%m-%d %H:%M", time.localtime(looked)) if looked else ""
-    old = [x for x in parts if put <= looked or x[3:14] <= at]
+    old = [x for x in parts if put <= looked or x[3:14] < at]  # 和看的那次同一分钟的，算没看过
     return old, [x for x in parts if x not in old]
 
 

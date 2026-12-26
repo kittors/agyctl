@@ -27,7 +27,7 @@ _GO_TEST_VAL_FLAGS = {
     "-exec", "-bench", "-benchtime", "-cpu", "-memprofile", "-cpuprofile", "-trace",
 }
 _PNPM_VAL_FLAGS = {"--filter", "-F", "--dir", "-C", "--prefix", "--workspace-concurrency"}
-_INBOX_READ_CMDS = {"cat", "ls", "test", "[", "stat", "head", "tail", "sed", "grep", "echo", "wc"}
+_INBOX_READ_CMDS = {"mv", "cat", "ls", "test", "[", "stat", "head", "tail", "sed", "grep", "echo", "wc"}
 _MULTI_SUFFIX_RE = re.compile(r"\s+\(\+(\d+)\)$")
 
 

@@ -452,6 +452,7 @@ class I18nUnitTest(unittest.TestCase):
             ("for x in a b; do go test ./$x; done", "go test ./$x"),
             ("sh -c 'lint && test && build'", "lint (+2)"),
             ("ls -la /tmp/viz-2.inbox.md || echo NO_INBOX", "read-inbox"),
+            ('mv "/tmp/viz-2.inbox.md" "/tmp/viz-2.inbox.md.read" && cat "/tmp/viz-2.inbox.md.read"', "read-inbox"),
         ]
         for raw_c, exp_c in cmd_cases:
             got_c, _ = cmdparse.pick_command(raw_c)

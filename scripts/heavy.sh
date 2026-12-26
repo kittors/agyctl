@@ -38,6 +38,8 @@ note_wait() { [[ -n ${AGY_CODE:-} && -f $RUNS/$AGY_CODE.rec ]] && print -r -- "w
 # 先挪走再打印，同一段只拦一次；挪不动就照常跑，不会卡死。收进 .seen，审核也看得到。写到标准错误：标准输出常被收走
 INBOX=""
 [[ ${AGY_HEAVY_HELD:-} != 1 && -n ${AGY_STATE_DIR:-} && -n ${AGY_BATCH:-} ]] && INBOX=$AGY_STATE_DIR/$AGY_BATCH.inbox.md
+# 标准错误进了文件或 /dev/null（外层脚本收走的），打印了干活的也看不到：插话留着不动，也不提醒
+[[ -f /dev/fd/2 || /dev/fd/2 -ef /dev/null ]] && INBOX=""
 hand_notes() {
   local got=$INBOX.$$
   [[ -n $INBOX && -s $INBOX ]] || return 0

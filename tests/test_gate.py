@@ -1344,6 +1344,31 @@ class HeavyShellIntegrationTest(unittest.TestCase):
         self.assertEqual(self._notes("b-1.inbox.md.seen").count("## 12-26"), 2, "都留着给审核看")
         self.assertEqual([n for n in os.listdir(self.home) if n.startswith("b-1.")], ["b-1.inbox.md.seen"])
 
+    def test_heavy_leaves_notes_alone_when_nobody_sees_stderr(self):
+        """外层脚本把输出收进日志或丢掉时，打印了也没人看到：照常跑，插话原样留给下一次直接跑的。"""
+        env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
+        box = os.path.join(self.home, "b-1.inbox.md")
+        text = "\n## 12-26 17:56 from terminal\n\n先提交\n"
+        self._notes("b-1.inbox.md", text)
+        log = os.path.join(self.home, "check.log")
+        for path in (log, os.devnull):
+            with open(path, "w", encoding="utf-8") as err:
+                r = subprocess.run(["zsh", HEAVY_SH, "sh", "-c", "echo 跑了; exit 3"], env=self._env(env), stdout=subprocess.PIPE, stderr=err, text=True, timeout=120)
+            self.assertEqual((r.returncode, r.stdout), (3, "跑了\n"), path)
+            self.assertEqual(self._notes("b-1.inbox.md"), text, path)
+            self.assertFalse(os.path.exists(box + ".seen"), path)
+        self.assertEqual(self._notes("check.log"), "", "也不提醒")
+        master, slave = os.openpty()  # agy 跑命令接的是终端
+        try:
+            r = subprocess.run(["zsh", HEAVY_SH, "echo", "跑了"], env=self._env(env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=slave, text=True, timeout=120)
+            shown = os.read(master, 65536).decode("utf-8")
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual((r.returncode, r.stdout), (75, ""))
+        self.assertIn("先提交", shown)
+        self.assertEqual(self._notes("b-1.inbox.md.seen"), text)
+
     def test_heavy_notes_that_come_while_queued_or_running(self):
         env = {"AGY_STATE_DIR": self.home, "AGY_BATCH": "b-1"}
         box = os.path.join(self.home, "b-1.inbox.md")
