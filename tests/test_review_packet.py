@@ -45,6 +45,34 @@ class ReviewPacketTest(unittest.TestCase):
         with open(full, encoding="utf-8") as f:
             return rp.changes_block(self.repo, res["diff_refs"], full, hints), f.read().split("\n")
 
+    def test_notes_sent_midway_say_who_can_change_the_scope(self):
+        """派活的那一组（主会话、侧边聊天、终端）说的算数，别的会话只供参考；返工批也看得到原来那批收到的。"""
+        runs, sess = os.path.join(self.home, "runs"), os.path.join(self.home, "sessions")
+        for d in (runs, sess):
+            os.makedirs(d, exist_ok=True)
+        for path, text in ((f"{runs}/a7.rec", "group=main-0001\nhost=side-host-2\nbatch=b-fix1\n"),
+                           (f"{sess}/main-0001", "group=main-0001\nhost=mainhost-9\n"), (f"{sess}/side-0002", "group=main-0001\nhost=sidehost-9\n"),
+                           (f"{sess}/else-0003", "group=else-0003\nhost=elsehost-9\n"),
+                           (f"{self.state}/b.md", "# b\n"), (f"{self.state}/b-fix1.md", "# 返工\n"), (f"{self.state}/c.md", "# c\n"),
+                           (f"{self.state}/b.inbox.md.read", "\n## 12-26 08:09 from session mainhost (claude)\n\n门禁挪到合并线\n"
+                                                             "\n## 12-26 08:10 from agyctl\n\n用量上限\n"),
+                           (f"{self.state}/b-fix1.inbox.md.read", "\n## 12-26 09:57 from side chat sidehost (claude)\n\n收工\n"
+                                                                  "\n## 12-26 09:58 from session elsehost (claude)\n\n少做一条\n"
+                                                                  "\n## 12-26 09:59 from terminal\n\n先提交\n"),
+                           (f"{self.state}/c.inbox.md.read", "\n## 12-26 10:00 from terminal\n\n别的批\n")):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        os.utime(f"{self.state}/b.inbox.md.read", (1, 1))
+        got = rp.told_block(self.state, "b-fix1", "a7", runs)
+        self.assertEqual(re.findall(r"(?m)^### \S+ (\S+) ([^（]+)", got),
+                         [("08:09", "派这批活的老板"), ("09:57", "派这批活的老板"), ("09:58", "其他会话"), ("09:59", "派这批活的老板")])
+        self.assertIn("门禁挪到合并线", got)
+        self.assertNotIn("用量上限", got)
+        self.assertNotIn("别的批\n", got.split("###", 1)[1])
+        self.assertIn("### 12-26 08:09 其他会话", rp.told_block(self.state, "b", "", ""), "查不到是谁派的，不当老板")
+        os.remove(f"{self.state}/c.inbox.md.read")
+        self.assertFalse(rp.told_block(self.state, "c", "a7", runs), "没插过话就不附")
+
     def test_batch_size_counts_code_and_tests_only(self):
         self._commit({"a.py": "x = 1\n" * 700, "tests/test_a.py": "y = 1\n" * 500, "README.md": "z\n" * 900, "package-lock.json": "{}\n" * 900})
         self.assertEqual(check.size_label(self.repo, self.base), "4，1200 行")

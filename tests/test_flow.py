@@ -767,6 +767,15 @@ class FlowTest(unittest.TestCase):
         # 不送审的由老板自己看，不拦
         self.assertEqual(self._run_batches("bare", "--no-review").returncode, 0)
 
+    def test_review_sees_what_the_boss_said_midway(self):
+        self._write_brief("td-1")
+        with open(os.path.join(self.state, "td-1.inbox.md.read"), "w", encoding="utf-8") as f:
+            f.write("\n## 12-26 09:57 from session boss-tol (claude)\n\n全量门禁由合并线跑\n")
+        r = self._run_batches("td-1", CLAUDE_CODE_SESSION_ID="boss-told-0001")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prompt = next(c["prompt"] for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "review")
+        self.assertIn("### 12-26 09:57 派这批活的老板（session boss-tol (claude)）\n全量门禁由合并线跑", prompt)
+
     def test_fourth_batch_without_a_list_is_refused(self):
         for n in ("ls-1", "ls-2", "ls-3", "ls-4", "ls-3-fix1"):
             self._write_brief(n)
