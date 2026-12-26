@@ -2,7 +2,8 @@
 老板写在 <状态目录>/goal.md，第一行标题，下面每行「- [ ] 1. 要做的事」；批次说明里写「对应总清单：1、3」，
 做完这批还不能打勾的写「3（部分）」，不在总清单里的写「无」。没有 goal.md 就什么都不管。
 goal.md 里还有两节：「## 用户原话」一句一行，写明对应清单哪几条；「## 总验收」写全部做完后怎么从头用一遍。
-清单做完后脚本自己接着排：先收遗留和看得见的小毛病（<批次>-final-tidy，只收一轮），再把整个成品用一遍（<批次>-final-check）。
+清单做完后脚本自己接着排：先收遗留和看得见的小毛病（<批次>-final-tidy，只收一轮；多了分成几批，接着是 -final-tidy2、-final-tidy3…），
+再把整个成品用一遍（<批次>-final-check）。
 几条线并行、最后要合到一起的，每条线写一行「合到：<分支>」：这条线不做总验收，合并后在那边只做一次。
 用法：
   goal.py note <状态目录> <批次>   这一批有结论了：该打勾的打勾，记一笔账，打印总进度；
@@ -25,6 +26,7 @@ _FOR_RE = re.compile(r"(?m)^\W*对应总清单(?:\*\*)?\s*[：:]\s*(.*)$")
 _INTO_RE = re.compile(r"^[\s>*-]*合到\**\s*[：:][\s*`]*([^\s<`*][^`*]*)")
 SAID, ACCEPT = "用户原话", "总验收"
 _SAID_RE = re.compile(rf"^(?:(#{{2,6}}\s*)|\s*[-*•>]?\s*)\**{SAID}[^：:]*(?:[：:]\s*(.*))?$")
+_FILE_RE = re.compile(r"([\w@.\-\[\]]+\.[A-Za-z]{1,6})[:：]\d")  # 小毛病里写的「DataGrid.tsx:641」
 _QUOTE_RE = re.compile(r"^\s*(?:[-*•]\s*)?([「“\"].+[」”\"])\s*(?:(?:→|->|=>|[：:])\s*(.*))?$")
 
 
@@ -266,38 +268,114 @@ def note(state, batch):
             "用 plan.sh 重新出方案换个做法，或者把剩下的拆成更小、能单独做完的一条")
 
 
-def _name(state, root, kind):
-    """收尾批的名字：写好了还没跑的接着用，跑过的换个新的。返回 (名字, 是不是已经写好)。"""
-    name, n = f"{root}-{kind}", 1
+def _name(state, root):
+    """总验收的名字：写好了还没跑的接着用，跑过的换个新的。返回 (名字, 是不是已经写好)。"""
+    name, n = f"{root}-final-check", 1
     while os.path.exists(os.path.join(state, name + ".json")):
         n += 1
-        name = f"{root}-{kind}{n}"
+        name = f"{root}-final-check{n}"
     return name, os.path.exists(os.path.join(state, name + ".md"))
 
 
-def _pending(state, name):
-    """遗留和看得见的小毛病，挪进收尾批的说明里；没有就是空串。"""
-    # 老板手写的备忘也一起收
-    left, out = re.findall(r"(?ms)^## [^（\n]+（.*?(?=^## |\Z)", rework._read(rework._left_path(state))), []
-    small = os.path.join(state, "minor.md")
-    flaws = rework._read(small).replace(rework._MINOR_HEAD, "").strip()
+def _notes(state):
+    """leftover.md 里的每一段；老板手写的备忘也一起收。"""
+    return re.findall(r"(?ms)^## [^（\n]+（.*?(?=^## |\Z)", rework._read(rework._left_path(state)))
+
+
+def _flaws(state):
+    """攒下的看得见的小毛病，不带开头那段说明；没有就是空串。"""
+    text = rework._read(os.path.join(state, "minor.md")).replace(rework._MINOR_HEAD, "").strip()
+    return text if _count(text) else ""
+
+
+def _count(text):
+    return len(re.findall(r"(?m)^[-*•] ", text))
+
+
+def _todo(state, name, left, flaws):
+    """收尾要改的写成说明里的两节，遗留记下带进了哪一批。"""
+    out = []
     if left:
         out += ["### 没改好的", "返工过还没好，说明原来的改法不对：先重新查清原因，换一种改法，写出能重现问题的测试再改。", "",
                 *("##" + re.sub(r"(?m)^带进：.*\n?", "", x).rstrip() + "\n" for x in left)]
         for x in left:
             rework._into(state, x[3:x.index("（")], name)
-    if re.search(r"(?m)^[-*•] ", flaws):
+    if flaws:
         out += ["### 看得见的小毛病", "已经不成立的跳过，汇报里写明。", "", re.sub(r"(?m)^### ", "#### ", flaws), ""]
-        os.remove(small)
     return "\n".join(out)
 
 
-def _tidy(state, name, todo):
-    rework._write(os.path.join(state, name + ".md"), "\n".join([
-        f"# 交付前收尾：{_title(state)}", "",
-        "## 本批任务：下面这些交付前改完", "",
-        "只改列出来的，不加新功能。对照表里每处一行，写证据；动了界面的改完截图。确实做不到的写清卡在哪、试过什么。", "",
-        todo]))
+def _pending(state, name):
+    """遗留和看得见的小毛病，挪进这一批的说明里；没有就是空串。"""
+    flaws = _flaws(state)
+    todo = _todo(state, name, _notes(state), flaws)
+    if flaws:
+        os.remove(os.path.join(state, "minor.md"))
+    return todo
+
+
+def _split(left, flaws):
+    """要收的太多时分成几批，每批最多 TIDY_MAX 条，条数尽量平均：[(这批的遗留, 这批的小毛病)]。
+    遗留一段不拆开；小毛病同一个文件的放一批，其余按原来的先后，挨着的多半是同一页面。"""
+    files, most = {}, rework.TIDY_MAX
+    for part in re.split(r"(?m)^(?=### )", flaws):
+        head, _, body = part.partition("\n") if part.startswith("### ") else ("", "", part)
+        for one in re.split(r"(?m)^(?=[-*•] )", body):
+            if one.strip():
+                m = _FILE_RE.search(one)
+                files.setdefault(m.group(1) if m else head, []).append((head, one.strip("\n")))
+    units = [(_count(x) or 1, [x], []) for x in left]
+    units += [(len(x[i:i + most]), [], x[i:i + most]) for x in files.values() for i in range(0, len(x), most)]
+    total = sum(size for size, _, _ in units)
+    n = -(-total // most)
+    while True:
+        want, lots, full = -(-total // n), [([], {})], 0
+        for size, notes, small in units:
+            if full and (full >= want or full + size > most):
+                lots.append(([], {}))
+                full = 0
+            full += size
+            lots[-1][0].extend(notes)
+            for head, one in small:
+                lots[-1][1].setdefault(head, []).append(one)
+        if len(lots) <= n:
+            break
+        n += 1  # 装不进 n 批：按多一批重新平均，不留只有几条的小尾巴
+    return [(notes, "\n\n".join("\n".join([head] * bool(head) + ones) for head, ones in small.items())) for notes, small in lots]
+
+
+def _tidy(state, root):
+    """写好这一轮收尾的说明，返回批次名；太多就分成几批，一次写好，免得后来的又混进来。没什么要收的返回空列表。"""
+    left, flaws = _notes(state), _flaws(state)
+    if not left and not flaws:
+        return []
+    lots = [(left, flaws)] if sum(map(_count, [*left, flaws])) <= rework.TIDY_MAX else _split(left, flaws)
+    names, n = [], 0
+    while len(names) < len(lots):
+        n += 1
+        name = f"{root}-final-tidy{n if n > 1 else ''}"
+        if not any(os.path.exists(os.path.join(state, name + ext)) for ext in (".md", ".json")):
+            names.append(name)
+    for i, (name, lot) in enumerate(zip(names, lots), 1):
+        rework._write(os.path.join(state, name + ".md"), "\n".join([
+            f"# 交付前收尾：{_title(state)}" + (f"（{i}/{len(lots)}）" if len(lots) > 1 else ""), "",
+            "## 本批任务：下面这些交付前改完", "",
+            "只改列出来的，不加新功能。对照表里每处一行，写证据；动了界面的改完截图。确实做不到的写清卡在哪、试过什么。",
+            *([f"要改的多，分成 {len(lots)} 批，这是第 {i} 批；没列在这里的归别的批，不要动。"] if len(lots) > 1 else []), "",
+            _todo(state, name, *lot)]))
+    if flaws:
+        os.remove(os.path.join(state, "minor.md"))
+    return names
+
+
+def _waiting(state, ended):
+    """这份总清单写好了还没跑的收尾批，按序号排。ended 是有结论的批次。"""
+    roots, found = {_root_of(state, n) for n in ended}, []
+    for f in os.listdir(state):
+        m = re.fullmatch(r"((.+)-final-tidy(\d*))\.md", f)
+        if m and m.group(2) in roots and m.group(1) not in ended and not os.path.exists(os.path.join(state, m.group(1) + ".json")):
+            found.append((int(m.group(3) or 1), m.group(1)))
+    return [name for _, name in sorted(found)]
 
 
 def _accept(state, name, todo):
@@ -330,7 +408,7 @@ def _closing(state, batch, to=""):
     text = "\n".join(rework._read(os.path.join(state, f)) for f in sorted(runs))
     skip = list(dict.fromkeys(m.strip() for m in re.findall(r"(?m)^[\s\-*•]*没测\**[：:]\**\s*(\S.*)$", text)))
     left, still, small = rework.left_names(state), open_items(state), rework._read(os.path.join(state, "minor.md"))
-    n = len(re.findall(r"(?m)^[-*•] ", small))
+    n = _count(small)
     notes = len(re.findall(r"(?m)^## ", rework._read(rework._left_path(state)))) - len(left)
     bad = ([f"清单第 {'、'.join(still)} 条没做完"] if still else []) + (
         [f"{'、'.join(left)} 还有没改好的，见 {rework._left_path(state)}"] if left else []) + (
@@ -367,14 +445,12 @@ def wrap(state, batch=""):
             return "", ""
     root = _root_of(state, batch)
     to = "" if asked else into(state)  # 老板自己要总验收的照做
-    # 一份清单只收尾一轮：收过以后又派了批，剩下的写进总验收开头，不再另排一批收尾
-    if not any(rework.TIDY_RE.search(n) for n, _, _ in rows) and not rework.TIDY_RE.search(batch):
-        name, ready = _name(state, root, "final-tidy")
-        todo = "" if ready else _pending(state, name)
-        if todo:
-            _tidy(state, name, todo)
-        if ready or todo:
-            return name, f"清单做完了，接着收遗留和看得见的小毛病（{name}）" + (f"，总验收等合到 {to} 后统一做" if to else "，再做总验收")
+    # 一份清单只收尾一轮：先把写好的几批跑完；收过以后又派了批，剩下的写进总验收开头，不再另排
+    names = {n for n, _, _ in rows} | {batch}
+    todo = _waiting(state, names) or ([] if any(rework.TIDY_RE.search(n) for n in names) else _tidy(state, root))
+    if todo:
+        more = f"，后面还有 {len(todo) - 1} 批" if len(todo) > 1 else ""
+        return todo[0], f"清单做完了，接着收遗留和看得见的小毛病（{todo[0]}{more}）" + (f"，总验收等合到 {to} 后统一做" if to else "，再做总验收")
     if to:
         rework.log(state, "goal", batch, "accept", "+", _title(state))
         return "", _closing(state, batch, to)
@@ -382,7 +458,7 @@ def wrap(state, batch=""):
         # 整件事就一批：送审时已经对照原话真的用过，不再多跑一轮
         rework.log(state, "goal", batch, "accept", "+", _title(state))
         return "", _closing(state, root)
-    name, ready = _name(state, root, "final-check")
+    name, ready = _name(state, root)
     if not ready:
         _accept(state, name, _pending(state, name))
     return name, f"接着做总验收（{name}）：像用户一样把成品从头用一遍，逐句对照原话"

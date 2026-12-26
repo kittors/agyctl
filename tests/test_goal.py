@@ -256,6 +256,52 @@ class GoalTest(unittest.TestCase):
         rework._write(os.path.join(self.state, "next.md"), "### b-final-tidy\n- [看得见] 间距不齐\n- [看不见] 函数能拆\n")
         self.assertIn("可以交付。收尾时又看到 1 条看得见的小毛病，没改", self._ran(name)[1], "没改的照实说")
 
+    def test_many_flaws_are_tidied_in_several_batches(self):
+        """超过 30 条就分几批：每批最多 30 条，同一个文件的在一批，一条不丢，全部改完才做总验收，仍算一轮。"""
+        self._put("goal", self.WHOLE)
+        self._batch("a", "1、2")
+        self._batch("b", "3")
+        self._ran("a")
+        ones = [f"- [看得见] 第 {i} 处（src/f{i % 12}.tsx:{i + 1}）\n  - 改法：第 {i} 种" for i in range(50)]
+        self._put("minor", rework._MINOR_HEAD + "\n### a\n" + "\n".join(ones[:25]) + "\n\n### b\n先说一句\n" + "\n".join(ones[25:]) + "\n- 没写文件的\n")
+        self._put("leftover", rework._LEFT_HEAD + "\n## 甲（老板记的）\n" + "- 旧账\n" * 20 + "\n## 乙（老板记的）\n" + "- 新账\n" * 15)
+        name, text = self._ran("b")
+        self.assertEqual(name, "b-final-tidy")
+        self.assertIn("（b-final-tidy，后面还有 3 批），再做总验收", text)
+        self.assertFalse(os.path.exists(os.path.join(self.state, "minor.md")))
+        lots = [name, "b-final-tidy2", "b-final-tidy3", "b-final-tidy4"]
+        briefs = [self._text(n) for n in lots]
+        self.assertLessEqual(max(map(goal._count, briefs)), rework.TIDY_MAX)
+        self.assertGreater(min(map(goal._count, briefs)), 10, "不留只有几条的小尾巴")
+        whole = "\n".join(briefs)
+        for x in (*ones, "先说一句", "- 没写文件的"):
+            self.assertEqual(whole.count(x + "\n"), 1, x)
+        for i in range(12):
+            self.assertEqual(sum(f"/f{i}.tsx:" in x for x in briefs), 1, "同一个文件的放一批")
+        self.assertIn("# 交付前收尾：做完登录（2/4）", briefs[1])
+        left = self._text("leftover")
+        self.assertIn("带进：b-final-tidy\n", left)
+        self.assertIn("带进：b-final-tidy2\n", left, "遗留也分开，各记各的去处")
+        self.assertEqual(self._ran(lots[0])[0], lots[1])
+        self.assertNotIn("甲", self._text("leftover"))
+        # 中途停下、老板又派了一批：先把写好的几批跑完，新攒的写进总验收开头
+        self._batch("c", "无")
+        self._put("minor", rework._MINOR_HEAD + "\n### c\n- 图标偏了\n")
+        self.assertEqual(self._ran("c")[0], lots[1])
+        self.assertEqual(self._ran(lots[1])[0], lots[2])
+        name, text = self._ran(lots[2])
+        self.assertEqual(name, lots[3])
+        self.assertNotIn("后面还有", text)
+        name, _ = self._ran(lots[3])
+        self.assertEqual(name, "b-final-check")
+        self.assertIn("- 图标偏了", self._text(name))
+
+    def test_small_tail_is_spread_out(self):
+        flaws = "### a\n" + "\n".join(f"- 第 {i} 处（f{i // 4}.ts:1）" for i in range(60))
+        self.assertEqual([goal._count(x) for _, x in goal._split([], flaws)], [20, 20, 20], "不切成 28、28、4")
+        same = "### a\n" + "\n".join(f"- 第 {i} 处（f.ts:{i}）" for i in range(31))
+        self.assertEqual([goal._count(x) for _, x in goal._split([], same)], [30, 1], "一个文件就超了，只好拆开")
+
     def test_line_that_merges_elsewhere_leaves_the_whole_check_to_the_merge(self):
         """写了「合到」：收尾照做一次，不排总验收，结论写明还没验、去哪验、还差什么。"""
         self._put("goal", self.WHOLE.replace("\n", "\n\n合到：`work/M1-live`\n", 1))

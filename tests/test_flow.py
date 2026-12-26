@@ -855,6 +855,23 @@ class FlowTest(unittest.TestCase):
         self.assertIn("还剩：g-5", r2.stdout)
         self.assertIn("连着 3 批总进度没往前", r2.stdout)
 
+    def test_many_flaws_run_as_several_tidy_batches(self):
+        """小毛病太多：分好的几批自动一批接一批跑完，每批都按收尾来审，老板不用管。"""
+        with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
+            f.write("# 做完登录\n\n## 用户原话\n- 「要能登录」→ 1\n\n## 清单\n- [ ] 1. 能登录\n\n## 总验收\n- 从头登录一次\n")
+        with open(os.path.join(self.state, "minor.md"), "w", encoding="utf-8") as f:
+            f.write("### w-0\n" + "".join(f"- [看得见] 第 {i} 处（f{i}.tsx:1）\n" for i in range(31)))
+        self._write_brief("w-1", "# 登录\n\n对应总清单：1\n")
+        r = self._run_batches("w-1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        work = {c["env"]["AGY_BATCH"]: c["prompt"] for c in reversed(self._calls())}
+        self.assertEqual(sorted(work), ["w-1", "w-1-final-tidy", "w-1-final-tidy2"])
+        self.assertIn("第 0 处", work["w-1-final-tidy"])
+        self.assertNotIn("第 30 处", work["w-1-final-tidy"])
+        self.assertIn("第 30 处", work["w-1-final-tidy2"])
+        self.assertEqual(sum("## 这一批是交付前收尾" in c["prompt"] for c in self._calls("review")), 2)
+        self.assertIn("可以交付", r.stdout)
+
     def test_whole_product_is_tidied_and_checked_before_delivery(self):
         """清单做完后自动收尾：看得见的小毛病先改完，再把成品从头用一遍；不合格改一次再验，不用老板派。"""
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:

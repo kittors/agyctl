@@ -273,10 +273,13 @@ class ReworkTest(unittest.TestCase):
         # 收尾批新提的都留到下一版，不再攒起来又排一批
         self._briefs("b-1-final-tidy", "b-1-final-tidy-fix1")
         before = self._text("minor.md")
-        for name in ("b-1-final-tidy", "b-1-final-tidy-fix1"):
+        for name in ("b-1-final-tidy", "b-1-final-tidy-fix1", "b-1-final-tidy2"):
             rework.minor(self.state, name, review("- [看得见] 新看到的一处", "- [看不见] 又一个函数"))
         self.assertEqual(self._text("minor.md"), before)
         self.assertEqual(self._text("next.md").count("- [看得见] 新看到的一处"), 1)
+        self.assertIn("改名成 <名>-final-tidy.md 派一批", rework.passed(self.state, "b-1"))
+        rework._write(os.path.join(self.state, "minor.md"), before + "- 又一处\n" * rework.TIDY_MAX)
+        self.assertIn("每批最多 30 条，一次连着派", rework.passed(self.state, "b-1"))
         with open(os.path.join(self.state, "goal.md"), "w", encoding="utf-8") as f:
             f.write("# 目标\n- [ ] 1. 甲\n")
         self.assertEqual(rework.passed(self.state, "b-1"), "", "有总清单的脚本自己收尾，不叫老板派")

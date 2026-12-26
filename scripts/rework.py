@@ -39,6 +39,7 @@ _UNSEEN_RE = re.compile(r"^\W*看不见")
 # 审核在「必须改」每条开头写的类别：2 越权泄漏，3 丢数据，1 里写了「改坏」的是原来能用的功能被改坏
 _SEVERE_RE = re.compile(r"^\W*(?:类别\s*)?[23](?!\d)|^[^\]】]*(?:改坏|越权|泄漏|丢数据)")
 CARRY_MAX = 3  # 最多带这么多处进下一批，多了下一批又做不完
+TIDY_MAX = 30  # 一批收尾最多改这么多条，再多容易边改边弄坏别的
 LEFT_MAX = 3  # 遗留攒到这么多批就先清，不再往下跑
 STILL = "遗留没补好："  # 审核用这个开头写：上一批带过来的，这一批还是没补好
 _LEFT_HEAD = ("# 遗留\n\n自动返工没修好的几批。计划里的批都做完后，合成一批重新出方案做一次；"
@@ -450,7 +451,9 @@ def passed(state, batch):
     small = os.path.join(state, "minor.md")
     n = len(re.findall(r"(?m)^[-*•] ", _read(small)))
     if n:
-        notes.append(f"攒了 {n} 条小毛病，见 {small}：交付前要改完，计划里的批都做完后把它改名成 <名>-final-tidy.md 派一批统一改，只改一次")
+        how = ("把它改名成 <名>-final-tidy.md 派一批统一改" if n <= TIDY_MAX else
+               f"按页面切成 <名>-final-tidy.md、<名>-final-tidy2.md…，同一个文件的放一批，每批最多 {TIDY_MAX} 条，一次连着派")
+        notes.append(f"攒了 {n} 条小毛病，见 {small}：交付前要改完，计划里的批都做完后{how}，只改一次")
     return "\n".join(notes)
 
 
