@@ -1113,7 +1113,7 @@ def _ticket_est_bytes(item):
 
 
 def read_prio(who, home=None, _cache=None):
-    """读取任务优先级（runs/<编号>.rec 中 prio=，后写算数，分身跟着 parent）。"""
+    """读取任务优先级（runs/<编号>.rec 中 prio=，后写算数）。自己没写的：分身跟 parent，接着做的批跟 from。"""
     cur = str(who or "").strip().lower()
     if not re.fullmatch(r"[ac]\d+", cur):
         return "normal"
@@ -1124,7 +1124,7 @@ def read_prio(who, home=None, _cache=None):
     chain = []
     result = "normal"
     node = cur
-    for _ in range(8):
+    for _ in range(64):  # 切了好几批、每批又返工过的，一环接一环
         if not node or not re.fullmatch(r"[ac]\d+", node) or node in seen:
             break
         seen.add(node)
@@ -1137,7 +1137,8 @@ def read_prio(who, home=None, _cache=None):
         if p_val:
             result = "high" if p_val == "high" else "normal"
             break
-        node = str(rec.get("parent", "")).strip().lower()
+        # fix_of 是给旧版登记的返工批留的，那时还没有 from
+        node = str(rec.get("parent") or rec.get("from") or rec.get("fix_of") or "").strip().lower()
     if _cache is not None:
         for c in chain:
             _cache[c] = result

@@ -14,7 +14,7 @@
 | 等整条链 | `<skill>/scripts/agy-wait.sh <编号>` | 顺着 `next` 一直等到整条审核/返工链结束 |
 | 插话 | `<skill>/scripts/tell.sh <编号> '<内容>'` | 哪个会话都能给任何正在跑的 agy 留话 |
 | 停掉 | `<skill>/scripts/agy-stop.sh <编号>` | 停掉运行（连同分身），打印续接命令 |
-| 优先级 | `agyctl prio <编号> high\|normal` | 切换任务优先级，分身跟着负责人 |
+| 优先级 | `agyctl prio <编号> high\|normal` | 切换任务优先级，分身跟着负责人，返工、清理、切出来的批跟着原来那批（单独设过的除外） |
 | 打开老板 | `agyctl boss` | 按 `boss` 设置在当前目录打开 `claude`/`codex`/`agy`；设 `auto` 时说明跟随当前会话 |
 | 查代码/日志 | `<skill>/scripts/ask.sh '<问题>' [...]` / `-f <文件>` / `--resume <编号> '<追问>'` | 只读查询，不占目录锁，同时最多 3 个；强度默认 `high`（`ask-effort`），打印不超过 15 行短结论并存全文到 `<状态目录>/ask/<编号>.md` |
 | 配置与界面 | `agyctl config` / `agyctl set [<项> <值>]` / `agyctl unset <项>` / `agyctl` | 查看或修改 31 项设置；不带参数打开全屏 TUI |

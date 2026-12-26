@@ -74,8 +74,8 @@ def _usage_text(lang=None, max_w=None):
         ("agyctl wait <id>", t("cli.help.cmd_wait")),
         ("agyctl prio <id> high|normal", _t_or(
             "cli.help.cmd_prio", cur_lang,
-            "Set task priority (and its forks)",
-            "设置任务优先级（连同分身）",
+            "Set task priority (its forks and follow-up batches use it too)",
+            "设置任务优先级（分身、返工和切出来的批都跟着）",
         )),
         ("agyctl boss", _t_or(
             "cli.help.cmd_boss", cur_lang,

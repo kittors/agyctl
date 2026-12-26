@@ -69,7 +69,7 @@ description: 按「老板、编排、审核、干活」四个角色协作，审�
 - `/agy 等 <编号>` / `wait`：跑 `agy-wait.sh <编号>`（顺着 `next` 等到链尾）。
 - `/agy 停 <编号>` / `stop`：跑 `agy-stop.sh <编号>`。
 - `/agy 设置 <项> <值>` / `set`：跑 `agyctl set <项> <值>`；`agyctl config` 查看；`agyctl` 打开界面。
-- `agyctl prio <编号> high|normal`：提高或恢复优先级（分身跟着负责人）。
+- `agyctl prio <编号> high|normal`：提高或恢复优先级（分身跟着负责人；返工、清理、切出来的批跟着原来那批，单独设过的除外）。
 - `agyctl boss`：按 `boss` 设置在当前目录打开老板工具。
 - `/agy continue`、`/agy 继续`：看 `status.sh` 和最近结论，接着做；还有在跑的就 `agy-wait.sh <编号>`。
 - `/agy help`、`/agy 帮助`：读 `references/manual.md` 原样发给用户。

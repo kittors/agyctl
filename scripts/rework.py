@@ -16,6 +16,7 @@
   rework.py must <审核文件>   审核写没写「必须改」：写了退出码是 0，没写是 1
   rework.py minor <状态目录> <批次> <审核文件>   审核提的小毛病攒进 minor.md，最后统一改
   rework.py cuts <状态目录> <批次>   这一批切出去、还没跑的批次，每行一个
+  rework.py from <状态目录> <批次>   这一批接着哪次运行往下做，打印它的编号；是另一件事就不打印
   rework.py check <状态目录> <上限> <批次…>   派活前检查，有输出就代表到上限了
   rework.py more <状态目录> <上限> <批次…>    用户专门要求接着改同一批（--more-fix）：重新数，照常派
   rework.py stop <状态目录> <上限> <批次>     旧版 agy-run.sh 的自动返工前检查：已在跑的链条用到跑完为止"""
@@ -189,6 +190,26 @@ def cuts(state, batch, fresh=True):
                 fresh and os.path.exists(os.path.join(state, m.group(1) + ".json"))):
             found.append((int(m.group(2)), m.group(1)))
     return [name for _, name in sorted(found)]
+
+
+def source(state, batch):
+    """这一批接着哪次运行往下做：返工、续做、清理、切出来的，都跟同一批活里最近跑过的那次，优先级照它的。
+    另一件事是空串；收尾和总验收管的是整份清单，也不算。"""
+    def work(name):
+        while True:
+            rest = re.sub(r"-(?:cut\d+|rest)$", "", batch_of(state, name))
+            if rest == name:
+                return name
+            name = rest
+
+    root = work(batch)
+    if root == batch:
+        return ""
+    for line in reversed(_read(os.path.join(state, "ledger.tsv")).splitlines()):
+        cols = line.split("\t")
+        if len(cols) > 5 and cols[1] == "agy" and cols[2].startswith(root) and work(cols[2]) == root:
+            return cols[5].split(" ")[0]
+    return ""
 
 
 def _left_path(state):
@@ -500,6 +521,8 @@ def main(argv=None):
         msg = minor(*rest)
     elif cmd == "cuts" and len(rest) == 2:
         msg = "\n".join(cuts(*rest))
+    elif cmd == "from" and len(rest) == 2:
+        msg = source(*rest)
     elif cmd in ("check", "more") and len(rest) >= 3 and rest[1].isdigit():
         msg = {"check": check, "more": more}[cmd](rest[0], int(rest[1]), rest[2:])
     elif cmd == "stop" and len(rest) == 3 and rest[1].isdigit():

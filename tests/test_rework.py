@@ -296,6 +296,16 @@ class ReworkTest(unittest.TestCase):
         self.assertTrue(rework.settle(self.state, name, "", self._review(name, "- [类别 3] 草稿丢了")).startswith("stop"))
         self.assertEqual(rework.next_step(self.state, 0, 4, "b-final-check", rev), "stop", "用户关了自动返工的不改")
 
+    def test_source_is_the_latest_run_of_the_same_work(self):
+        """返工、续做、清理、切出来的接着同一批活里最近那次；分身、另一件事、收尾和总验收都不算。"""
+        self._briefs("a", "a-fix1", "a-rest", "a-cut2", "a-cut2-fix1", "a-web", "ab", "a-final-tidy", "a-final-tidy-fix1", "b", "b-rest")
+        for i, name in enumerate(("a", "a-fix1", "a-cut2", "a-web", "ab", "a-final-tidy"), 1):
+            rework.log(self.state, "agy", name, "0", "10", f"a{i} conv 续接")
+            rework.log(self.state, "review", name, "0", "10", f"c{i} claude")
+        for name, want in (("a", ""), ("a-rest", "a3"), ("a-cut2-fix1", "a3"), ("a-cont", "a3"), ("a-fix2", "a3"), ("a-web", ""), ("ab", ""),
+                           ("a-final-tidy", ""), ("a-final-check", ""), ("a-final-tidy-fix1", "a6"), ("b-rest", "")):
+            self.assertEqual(rework.source(self.state, name), want, name)
+
     def test_cuts_are_listed_in_order_and_never_cut_again(self):
         self._briefs("a", "a-cut10", "a-cut2", "a-cut3", "a-cut2-cut2", "a-cutter", "ab-cut2", "a-cont")
         with open(os.path.join(self.state, "a-cut3.json"), "w", encoding="utf-8") as f:

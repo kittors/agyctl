@@ -184,7 +184,7 @@
 | `agyctl tell <id> <message>` | 给在跑的 agy 插话，来源标成终端 |
 | `agyctl stop <id> [-y]` | 停掉在跑的 agy、编排或审核（连同分身）；非交互必须加 `-y` |
 | `agyctl wait <id>` | 接着等某个任务（顺着自动返工/审核链等到最后） |
-| `agyctl prio <id> high\|normal` | 切换任务优先级（分身跟着负责人） |
+| `agyctl prio <id> high\|normal` | 切换任务优先级（分身跟着负责人；返工、清理、切出来的批跟着原来那批，单独设过的除外） |
 | `agyctl boss` | 按 `boss` 设置在当前目录打开老板工具（`auto` 时提示跟随当前会话） |
 | `agyctl config` | 三列对齐查看当前设置（`*` 表示改过默认，超出窗口截断不折行） |
 | `agyctl set [<key> <value>]` | 不带参数在终端里直进设置页；带参数修改全机设置（`lang`/`mode`/`heavy` 几秒内生效） |

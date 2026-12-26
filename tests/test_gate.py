@@ -13,6 +13,7 @@ from tests import helpers
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import gate  # noqa: E402
 import settings  # noqa: E402
+import status  # noqa: E402
 
 GATE_PY = os.path.join(helpers.SCRIPTS_DIR, "gate.py")
 
@@ -1035,6 +1036,14 @@ class GateProcessTest(unittest.TestCase):
             f.write("prio=normal\n")
         self.assertEqual(gate.read_prio("a6", home=self.home), "normal")
         self.assertEqual(gate.read_prio("missing999", home=self.home), "normal")
+        # 旧版登记的返工批只有 fix_of；自己写了的按自己的；状态里也看得到
+        me = {"kind": "agy", "pid": os.getpid(), "start": int(time.time())}
+        helpers.write_rec(self.home, "a7", {**me, "batch": "b5-fix1", "fix_of": "a5"})
+        helpers.write_rec(self.home, "a8", {**me, "batch": "b5-rest", "from": "a7"})
+        helpers.write_rec(self.home, "a9", {**me, "batch": "b5-cut2", "from": "a8", "prio": "normal"})
+        self.assertEqual([gate.read_prio(c, home=self.home) for c in ("a7", "a8", "a9")], ["high", "high", "normal"])
+        shown = {r["code"]: r.get("prio") for r in status.all_runs(home=self.home, cleanup=False)}
+        self.assertEqual([shown[c] for c in ("a7", "a8", "a9")], ["high", "high", "normal"])
 
         write_json(self.fake, {"level": 1, "r": 0.9, "load": 0.1, "cpu_idle": 0.8, "out_mb": 0.0, "cap": 1})
         ow_hold = self._spawn_owner()

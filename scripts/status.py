@@ -228,7 +228,7 @@ def set_priority(code, prio, home=None):
 def all_runs(now=None, home=None, cleanup=True):
     now = time.time() if now is None else now
     runs_dir = _runs_dir(home)
-    runs = []
+    runs, prios = [], {}
     for p in glob.glob(os.path.join(runs_dir, "*.rec")):
         code = os.path.basename(p)[:-4]
         r = load(p)
@@ -252,6 +252,8 @@ def all_runs(now=None, home=None, cleanup=True):
                 except OSError:
                     pass
             continue
+        if st in LIVE and r.get("kind") == "agy" and not r.get("prio"):
+            r["prio"] = gate.read_prio(code, home=os.path.dirname(runs_dir), _cache=prios)  # 跟着原来那批的也要看得见
         runs.append(r)
     return runs
 

@@ -3,6 +3,7 @@ import glob
 import io
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ from tests import helpers
 
 sys.path.insert(0, helpers.SCRIPTS_DIR)
 import check as check_mod  # noqa: E402
+import gate  # noqa: E402
 import session  # noqa: E402
 import watch  # noqa: E402
 
@@ -746,6 +748,14 @@ class FlowTest(unittest.TestCase):
         self.assertIn("## last-1-rest（", left)
         self.assertNotIn("## last-1（", left, "清理批接手了，不记两遍")
 
+    def _prios(self, batch, prio="high"):
+        """给这一批设上优先级以后，各批实际按什么排队。"""
+        runs = os.path.join(self.home, "runs")
+        code = {session.load(os.path.join(runs, f)).get("batch"): f[:-4] for f in os.listdir(runs) if re.fullmatch(r"a\d+\.rec", f)}
+        with open(os.path.join(runs, code[batch] + ".rec"), "a", encoding="utf-8") as f:
+            f.write(f"prio={prio}\n")
+        return {b: gate.read_prio(c, home=self.home) for b, c in code.items()}
+
     def test_severe_leftover_gets_its_own_batch_before_moving_on(self):
         """丢数据这类不能带着往下走：先单独排一批清理，过了再跑原来的下一批。"""
         for name in ("sv-1", "sv-2"):
@@ -756,6 +766,13 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(batches[:4], ["sv-1", "sv-1-fix1", "sv-1-rest", "sv-2"])
         self.assertIn("重启后草稿丢了", self._text("sv-1-rest.md"))
         self.assertNotIn("先补上一批", self._text("sv-2.md"))
+        self.assertEqual(self._prios("sv-1"), {"sv-1": "high", "sv-1-fix1": "high", "sv-1-rest": "high", "sv-2": "normal", "sv-2-fix1": "normal", "sv-2-rest": "normal"},
+                         "返工、清理跟着原来那批，排在后面的另一件事不跟")
+        self.assertEqual(self._prios("sv-1-fix1", "normal")["sv-1-rest"], "normal", "对返工批单独设过的，后面跟它")
+        # 老板自己接着派的也跟；分身跟负责人的规则不变
+        self._write_brief("sv-1-cont")
+        self.assertEqual(self._run_batches("sv-1-cont", "--no-review").returncode, 0)
+        self.assertEqual(self._prios("sv-1-rest")["sv-1-cont"], "high")
         self.assertNotIn("## sv-1（", self._text("leftover.md") if os.path.exists(os.path.join(self.state, "leftover.md")) else "")
 
     def test_brief_without_cases_is_refused_before_anything_runs(self):
@@ -967,6 +984,7 @@ class FlowTest(unittest.TestCase):
         self.assertNotIn("## 已经切到后面几批的", reviews[1])
         rec = session.load(os.path.join(self.home, "runs", "a1.rec"))
         self.assertEqual(rec["cut"], "big-cut2,big-cut3")
+        self.assertEqual(self._prios("big"), {"big": "high", "big-cut2": "high", "big-cut3": "high", "after": "normal"})
 
         os.remove(self.agy_rec + ".work.count")
         self._write_brief("solo")

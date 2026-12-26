@@ -218,6 +218,7 @@ unset AGY_NEW_CODE
 PROJ=${$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null):h:t}
 if [[ -z $PROJ ]]; then PROJ=${ROOT:t}; elif [[ $PROJ != ${ROOT:t} ]]; then PROJ=$PROJ/${ROOT:t}; fi
 for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" "parent=${AGY_PARENT:-}" \
+  "from=$(python3 -I "$SKILL/scripts/rework.py" from "$STATE" "$B" 2>/dev/null)" \
   "batch=$B" "proj=$PROJ" "root=$ROOT" "state=$STATE" "start=$(date +%s)" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "saved=$SAVED" "resume=$RESUME" \
   "title=$TITLE" "base=$BASE_REV"; do
   print -r -- "$kv" >> "$RUNS/$CODE.rec"
@@ -745,6 +746,7 @@ for (( bi = 1; bi <= BATCH_COUNT; bi++ )); do
     # 先清空上一批的 queue=、建好下一批登记，再往上一批写 next=（避免 watch.py 追丢）
     print -r -- "queue=" >> "$RUNS/$CUR_CODE.rec"
     for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
+      "from=$(python3 -I "$SKILL/scripts/rework.py" from "$STATE" "$ORIG_B" 2>/dev/null)" \
       "batch=$ORIG_B" "title=$TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
       "start=$now_b" "run=$now_b" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "saved=$SAVED" "resume=$CUR_CONV" "conv=$CUR_CONV" \
       "base=$BASE_REV" "pid=$$" "out=$OUT_FILE"; do
@@ -966,7 +968,7 @@ PY
     for kv in kind=agy "role=$ROLE" "client=$CLIENT" "group=$GROUP" "by=$BY" "via=$VIA" "host=$HOST" \
       "batch=$NEXT_B" "title=$FIX_TITLE" "proj=$PROJ" "root=$ROOT" "state=$STATE" \
       "start=$now_fix" "run=$now_fix" "model=$MODEL" "effort=$EFFORT" "tier=$TIER" "base=$BASE_REV" \
-      "fix_of=$ORIG_CODE" "fix_round=$round" "resume=$NEXT_CONV" "conv=$NEXT_CONV" \
+      "from=$CUR_CODE" "fix_of=$ORIG_CODE" "fix_round=$round" "resume=$NEXT_CONV" "conv=$NEXT_CONV" \
       "pid=$$" "out=$OUT_FILE"; do
       print -r -- "$kv" >> "$RUNS/$NEXT_CODE.rec"
     done
