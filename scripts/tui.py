@@ -5319,7 +5319,7 @@ def _collect_detail_meta(r, lang):
         "brief_path": brief_file,
         "brief_title": brief_title,
         "ask_path": ask_path if os.path.isfile(ask_path) else "",
-        "inbox_path": inbox_path if os.path.isfile(inbox_path) else "",
+        "inbox_path": inbox_path if inbox_path and tell.notes(state_dir, batch, code, status.RUNS)[1] else "",
         "review_path": review_path if (review_path and os.path.isfile(review_path)) else "",
         "review_text": review_text,
         "review_verdict": r.get("review_verdict", ""),

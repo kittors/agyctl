@@ -343,13 +343,25 @@ class AgyctlFullTest(unittest.TestCase):
         # 即使带 CLAUDE_CODE_SESSION_ID，agyctl tell 来源仍标 terminal
         r = self._run(["tell", "a1", "请先改测试"], extra_env={"CLAUDE_CODE_SESSION_ID": "sess-99998888"})
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("Sent to a1", r.stdout)
+        self.assertIn("Sent to a1: saved, not read yet", r.stdout)
+        self.assertIn("The command it is running now will not stop", r.stdout, "不能让人以为已经生效")
         inbox = os.path.join(self.state, "run-batch.inbox.md")
         with open(inbox, encoding="utf-8") as f:
             content = f.read()
         self.assertIn("from terminal", content)
         self.assertIn("请先改测试", content)
 
+        # 状态里写几段没读、等了多久；看过没改名的不算没读，之后又来的才算
+        with open(inbox, "w", encoding="utf-8") as f:
+            f.write("".join(f"\n## {time.strftime('%m-%d %H:%M', time.localtime(time.time() - m * 60))} from terminal\n\n请先改测试\n" for m in (50, 30, 20)))
+        self.assertRegex(self._run(["status", "a1"]).stdout, r"Unread notes: 3, waiting 5\dm: ")
+        steps = os.path.join(self.home, "runs", "a1.steps")
+        with open(steps, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"i": "900", "t": int(time.time()) - 40 * 60, "d": f"read_file {inbox}"}) + "\n")
+        self.assertRegex(self._run(["status", "a1"]).stdout, r"Unread notes: 2, waiting 3\dm: ")
+        with open(steps, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"i": "901", "t": int(time.time()) + 1, "d": "$ read-inbox"}) + "\n")
+        self.assertNotIn("Unread", self._run(["status", "a1"]).stdout)
         # 看过改了名的先收进 .seen，不会被下一次改名盖掉
         os.rename(inbox, inbox + ".read")
         self._run(["tell", "a1", "第二段"])

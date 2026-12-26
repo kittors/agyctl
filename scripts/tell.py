@@ -1,4 +1,4 @@
-"""/agy 插话（tell）：给某个 agy 留话，它做完手上这一项、提交后会看到。
+"""/agy 插话（tell）：给某个 agy 留话，它做完手上这一项、或者下次跑重活前会看到。
 提供不打印的 send_message 函数供 agyctl 复用。
 用法：tell.sh <编号> <内容…>；内容也可以从标准输入给。
 哪个会话都能用：内容追加到它的插话文件（<状态目录>/<批次>.inbox.md），标明时间和来自哪个会话，不覆盖别人的插话。
@@ -20,6 +20,34 @@ def put_away(inbox, path):
     with open(inbox + ".seen", "a", encoding="utf-8") as f:
         f.write(text)
     os.remove(path)
+
+
+def notes(state, batch, code, runs):
+    """<批次>.inbox.md 里的插话分成 (看过的, 没看过的)，每段是原文。跑重活前送到的已经挪去 .seen；
+    干活的自己看过、忘了改名的还在这里，按步骤记录里它最后一次看的时间分。"""
+    inbox = os.path.join(state, batch + ".inbox.md")
+    try:
+        with open(inbox, encoding="utf-8", errors="replace") as f:
+            parts = [x for x in re.split(r"(?m)^(?=## \d\d-\d\d \d\d:\d\d from )", f.read()) if x.strip()]
+        put = os.path.getmtime(inbox)
+    except OSError:
+        return [], []
+    import selfcheck  # 只有真有插话时才用得着
+    looked = max([s.get("t") or 0 for s in selfcheck.load_steps(os.path.join(runs, code + ".steps")) if not s.get("x")
+                  and re.search(rf"read-inbox|/{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
+    at = time.strftime("%m-%d %H:%M", time.localtime(looked)) if looked else ""
+    old = [x for x in parts if put <= looked or x[3:14] <= at]
+    return old, [x for x in parts if x not in old]
+
+
+def waited(unread, now=None):
+    """最早一段没看过的插话等了多少秒；看不出时间是 0。"""
+    now = time.time() if now is None else now
+    try:
+        t = time.strptime(f"{time.localtime(now).tm_year}-{unread[0][3:14]}", "%Y-%m-%d %H:%M")
+    except (IndexError, ValueError):
+        return 0
+    return max(0, now - time.mktime(t))
 
 
 def send_message(code, text, who=None, source=None, home=None, lang="en"):
@@ -118,14 +146,7 @@ def send_message(code, text, who=None, source=None, home=None, lang="en"):
     with open(inbox, "a", encoding="utf-8") as f:
         f.write(f"\n## {time.strftime('%m-%d %H:%M')} from {src}\n\n{text}\n")
     queued = bool(r.get("pid") and "run" not in r)
-    if cur_lang == "zh":
-        msg = i18n.t("cli.tell.sent_queued" if queued else "cli.tell.sent", cur_lang, code=code)
-    else:
-        msg = (
-            f"Sent to {code} (queued): will be read after it starts and commits its current item."
-            if queued
-            else f"Sent to {code}: will be read after its current item and commit."
-        )
+    msg = i18n.t("cli.tell.sent_queued" if queued else "cli.tell.sent", cur_lang, code=code)
     same_group = r.get("group") == me.get("group")
     note = "" if same_group else "Note: started by another group; replies, resume, and review belong to that session."
     return {

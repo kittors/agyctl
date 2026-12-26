@@ -9,7 +9,6 @@ import argparse
 import os
 import re
 import sys
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import check  # noqa: E402
@@ -18,6 +17,7 @@ import lessons  # noqa: E402
 import rework  # noqa: E402
 import selfcheck  # noqa: E402
 import session  # noqa: E402
+import tell  # noqa: E402
 
 DIFF_TOTAL = 90000  # 附上的源码 diff 总字符数，约 2.7 万 token
 FILE_MIN = 1500  # 每个文件至少附这么多才有意义，文件太多时排在后面的只列名
@@ -219,22 +219,15 @@ TOLD = """
 
 def _settle(state, batch, code, runs):
     """干活的看过、忘了改名的插话，收进 .seen 审核才看得到；它最后一次看过以后才来的留着。"""
+    old, new = tell.notes(state, batch, code, runs) if code and runs else ([], [])
+    if not old:
+        return
     inbox = os.path.join(state, batch + ".inbox.md")
-    if not code or not runs or not os.path.isfile(inbox):
-        return
-    steps = selfcheck.load_steps(os.path.join(runs, code + ".steps"))
-    looked = max([s.get("t") or 0 for s in steps if not s.get("x")
-                  and re.search(rf"read-inbox|/{re.escape(batch)}\.inbox\.md$", s.get("d") or "")] or [0])
-    every, at = os.path.getmtime(inbox) <= looked, time.strftime("%m-%d %H:%M", time.localtime(looked))
-    parts = re.split(r"(?m)^(?=## \d\d-\d\d \d\d:\d\d from )", rework._read(inbox))
-    old = [x for x in parts if every or x[3:14] <= at] if looked else []
-    if not "".join(old).strip():
-        return
     os.remove(inbox)
-    for path, some in ((inbox + ".seen", old), (inbox, [x for x in parts if x not in old])):
+    for path, some in ((inbox + ".seen", old), (inbox, new)):
         if some:
             with open(path, "a", encoding="utf-8") as f:
-                f.write("".join(some))
+                f.write("\n" + "".join(some))
 
 
 def told_block(state, batch, code, runs):

@@ -663,8 +663,8 @@ MESSAGES = {
     "tui.log.empty": ("No log output yet.", "还没有日志输出。"),
     "tui.tell.prompt": ("Note to {code}: ", "给 {code} 插话："),
     "tui.tell.sent": (
-        "Sent. It will read this after finishing its current step.",
-        "已发送，它做完手上这一项就会看到",
+        "Sent, not read yet. It will see this after its current step or before its next heavy job.",
+        "已发送，还没读到；它做完手上这一项、或跑重活前会看到",
     ),
     "tui.tell.sent_queued": (
         "Sent (queued). It will read this once it starts and finishes its first step.",
@@ -900,7 +900,7 @@ MESSAGES = {
     "cli.status.detail_plan": ("Plan: {path}", "方案：{path}"),
     "cli.status.detail_report": ("Report: {path}", "汇报：{path}"),
     "cli.status.detail_ask": ("Waiting for answer: {path}", "等人回答：{path}"),
-    "cli.status.detail_inbox": ("Unread note: {path}", "未读插话：{path}"),
+    "cli.status.detail_inbox": ("Unread notes: {n}, waiting {age}: {path}", "未读插话：{n} 段，已经 {age}没读：{path}"),
     "cli.status.gone_at": ("process gone, started {hm}", "进程没了，{hm} 启动"),
     "cli.status.kind_fork": ("agy fork", "agy 分身"),
     "cli.status.not_found": (
@@ -1096,12 +1096,13 @@ MESSAGES = {
     "cli.tell.gone": ("{code} process is gone; note will not be read.", "{code} 进程没了，插话不会被读到。"),
     "cli.tell.incomplete": ("{code} record is incomplete; inbox not found.", "{code} 记录不完整，找不到插话文件。"),
     "cli.tell.sent": (
-        "Sent to {code}: will be read after its current step.",
-        "已发给 {code}，它做完手上这一项就会看到。",
+        "Sent to {code}: saved, not read yet. It will see this after its current item or before its next heavy job. "
+        "The command it is running now will not stop.",
+        "已写进 {code} 的插话文件，还没读到。它做完手上这一项、或者下次跑重活前会看到；正在跑的那条命令不会因此停下。",
     ),
     "cli.tell.sent_queued": (
-        "Sent to {code} (queued): will be read once it starts and finishes its first step.",
-        "已发给 {code}（排队中），开始干活并做完第一项就会看到。",
+        "Sent to {code} (queued): saved, not read yet. Once started, it will see this after its first item or before its first heavy job.",
+        "已写进 {code} 的插话文件，它还在排队，还没读到。开始干活后，做完第一项、或者第一次跑重活前会看到。",
     ),
     "cli.log.head": ("{code} ({batch}, {proj})", "{code}（{batch}，{proj}）"),
     "cli.log.steps": ("Recent steps:", "最近几步："),

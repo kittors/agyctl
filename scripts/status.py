@@ -24,6 +24,7 @@ import goal  # noqa: E402
 import i18n  # noqa: E402
 import session  # noqa: E402
 import settings  # noqa: E402
+import tell  # noqa: E402
 
 HOME = session.HOME
 RUNS = os.path.join(HOME, "runs")
@@ -1080,10 +1081,13 @@ def format_detail(r, runs, now=None, sessions=None, who=None, lang=None, max_w=N
         lines.append(i18n.t("cli.status.detail_report", cur_lang, path=out))
         for x in [x for x in read(out).splitlines() if x.strip()][:8]:
             lines.append("  " + short(x, 120))
-    for suffix, key in ((".ask.md", "cli.status.detail_ask"), (".inbox.md", "cli.status.detail_inbox")):
-        p = os.path.join(state, batch + suffix)
-        if os.path.exists(p):
-            lines.append(i18n.t(key, cur_lang, path=p))
+    p = os.path.join(state, batch + ".ask.md")
+    if os.path.exists(p):
+        lines.append(i18n.t("cli.status.detail_ask", cur_lang, path=p))
+    unread = tell.notes(state, batch, r["code"], RUNS)[1]
+    if unread:
+        lines.append(i18n.t("cli.status.detail_inbox", cur_lang, n=len(unread), age=i18n.dur(tell.waited(unread, now), cur_lang),
+                            path=os.path.join(state, batch + ".inbox.md")))
     return "\n".join(_clip(ln, max_w) for ln in lines)
 
 

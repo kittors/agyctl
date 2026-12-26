@@ -86,7 +86,7 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertIn("\n看过的\n", got)
         self.assertNotIn("没看过的", got)
         with open(box, encoding="utf-8") as f:
-            self.assertEqual(f.read(), "## 12-26 10:30 from terminal\n\n没看过的\n", "没看过的留着")
+            self.assertEqual(f.read(), "\n## 12-26 10:30 from terminal\n\n没看过的\n", "没看过的留着")
         os.utime(box, (at, at))
         self.assertIn("没看过的", rp.told_block(self.state, "b-fix1", "a7", runs), "来了以后又看过")
         self.assertFalse(os.path.exists(box))
