@@ -204,6 +204,42 @@ class GoalTest(unittest.TestCase):
         rework._write(os.path.join(self.state, "next.md"), "### b-final-tidy\n- [看得见] 间距不齐\n- [看不见] 函数能拆\n")
         self.assertIn("可以交付。收尾时又看到 1 条看得见的小毛病，没改", self._ran(name)[1], "没改的照实说")
 
+    def test_line_that_merges_elsewhere_leaves_the_whole_check_to_the_merge(self):
+        """写了「合到」：收尾照做一次，不排总验收，结论写明还没验、去哪验、还差什么。"""
+        self._put("goal", self.WHOLE.replace("\n", "\n\n合到：`work/M1-live`\n", 1))
+        self.assertEqual(goal.into(self.state), "work/M1-live")
+        self._batch("a", "1、2")
+        self._batch("b", "3")
+        self._ran("a")
+        self._put("minor", rework._MINOR_HEAD + "\n### a\n- 按钮偏了\n")
+        name, text = self._ran("b")
+        self.assertEqual(name, "b-final-tidy")
+        self.assertIn("总验收等合到 work/M1-live 后统一做", text)
+        name, text = self._ran("b-final-tidy")
+        self.assertEqual(name, "")
+        self.assertIn("还没总验收，等合到 work/M1-live 后统一做", text)
+        self.assertNotIn("可以交付", text)
+        self._put("goal", self._goal().replace("\n## 总验收", "- [ ] 4. 能换头像\n\n## 总验收"))
+        self._batch("c", "4")
+        self._put("minor", rework._MINOR_HEAD + "\n### c\n- 图标偏了\n")
+        name, text = self._ran("c")
+        self.assertEqual(name, "", "又加了条目，做完也不再收尾第二次")
+        self.assertIn("还有 1 条小毛病", text)
+        self.assertIn("总验收等合到 work/M1-live 后统一做", text)
+        self.assertRegex(goal.wrap(self.state)[0], r"-final-check$", "老板自己要总验收的照做")
+
+    def test_merge_line_is_only_read_from_the_head_and_when_filled_in(self):
+        for line, want in (("合到：<分支；没有就删掉这行>", ""), ("- **合到：** main", "main"), ("", "")):
+            self._put("goal", self.WHOLE.replace("\n", f"\n\n{line}\n", 1))
+            self.assertEqual(goal.into(self.state), want, line)
+        self._put("goal", self.WHOLE + "- 合到：main 以后再看\n")
+        self.assertEqual(goal.into(self.state), "", "总验收里提到的不算")
+        whole = self.WHOLE[:self.WHOLE.index("## 总验收")]
+        self._put("goal", whole)
+        self.assertTrue(any("总验收" in x for x in goal.gaps(self.state)))
+        self._put("goal", whole.replace("\n", "\n\n合到：main\n", 1))
+        self.assertEqual(goal.gaps(self.state), [], "合并那边才写总验收")
+
     def test_single_batch_goal_is_not_checked_twice(self):
         self._put("goal", self.WHOLE)
         self._batch("a", "1、2、3")
