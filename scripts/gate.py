@@ -85,6 +85,8 @@ NET_ERR_RE = re.compile(
     r"bad gateway|gateway timeout|dial tcp|lookup [^:\n]+:|service unavailable",
     re.I,
 )
+# 开跑时断网，agy 取不到账号和模型列表，会报成「这个模型不支持 effort」。真填错模型时没有前面那句 auto 不可用
+NET_BLIND_RE = re.compile(r"--mode auto is not available.*--effort is not supported for model", re.S)
 NET_RETRYABLE_RE = re.compile(r'"?retryable"?\s*:\s*true\b', re.I)
 NET_POLL_SEC = 15.0
 NET_WAIT_MAX_SEC = 15 * 60.0
@@ -1958,7 +1960,7 @@ def is_net_error(err=None, log_text=""):
     tail_txt = "\n".join(str(log_text or "").splitlines()[-30:])
     if not tail_txt or QUOTA_RE.search(tail_txt):
         return False
-    return bool(NET_RETRYABLE_RE.search(tail_txt) or NET_ERR_RE.search(tail_txt))
+    return bool(NET_RETRYABLE_RE.search(tail_txt) or NET_ERR_RE.search(tail_txt) or NET_BLIND_RE.search(tail_txt))
 
 
 def net_note(log_path, rec_path=""):
@@ -1981,7 +1983,7 @@ def net_note(log_path, rec_path=""):
         short = " ".join(str(err.get("short_error") or err.get("message") or "").split())[:80]
         summary = f"{st}/{ec}" + (f":{short}" if short else "")
     else:
-        summary = "network_error"
+        summary = "not_started" if NET_BLIND_RE.search(recent) else "network_error"
     if rec_path:
         try:
             with open(rec_path, "a", encoding="utf-8") as f:

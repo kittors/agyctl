@@ -197,6 +197,10 @@ if wmode == "net_once" and n == 1:
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     sys.stderr.write('AGY_ERROR: {{"status":"UNAVAILABLE","retryable":true,"short_error":"no such host"}}\\n')
     sys.exit(1)
+if wmode == "cold_once" and n == 1:
+    sys.stderr.write("warning: --mode auto is not available for this account; continuing in the default mode.\\n"
+                     'error: invalid model selection (--model "m-high" --effort "high"): --effort is not supported for model "m-high"\\n')
+    sys.exit(1)
 if wmode == "net_always":
     print(json.dumps({{"event": "init", "conversation_id": conv}}), flush=True)
     sys.stderr.write('AGY_ERROR: {{"status":"UNAVAILABLE","retryable":true,"short_error":"no such host"}}\\n')
@@ -2010,6 +2014,17 @@ exec /bin/date "$@"
         self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
         c2 = [c for c in _read_jsonl(self.agy_rec) if c["role_kind"] == "work"][-1]
         self.assertNotIn("AGY_CLI_AUTO_COMPACT_OVERRIDE", c2["env"])
+
+    def test_offline_at_the_start_sends_the_same_brief_again(self):
+        """开跑时断网，agy 没跑起来：说明还没送到，网通后原样再来，不能只叫老会话「接着做」。"""
+        self._write_brief("cold", "## 本批任务：开跑就断网\n\n完成。\n")
+        r = self._run_batches("cold", "--no-review", "--resume", "11111111-2222-3333-4444-555555555555",
+                              FAKE_WORK_MODE="cold_once", AGY_NET_CHECK_CMD="true", AGY_NET_POLL="0.1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self._calls()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("开跑就断网", calls[1]["prompt"])
+        self.assertEqual((calls[0]["prompt"], calls[0]["argv"]), (calls[1]["prompt"], calls[1]["argv"]))
 
     def test_net_retry_on_error_and_exhaustion_and_review(self):
         # 1. 报错断网后自动等网通、续接同一会话并做完

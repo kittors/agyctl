@@ -546,6 +546,7 @@ run_agy_once() {
         break
       fi
       print -r -- "--- net retry $net_retries ---" >> "$run_log"
+      [[ $nline == *$'\t'not_started ]] && continue  # agy 没跑起来，这次的说明还没送到，原样再来
       why="刚才断网中断"
     fi
     if [[ -n $why ]]; then

@@ -42,11 +42,16 @@ class GatePureTest(unittest.TestCase):
         self.addCleanup(helpers.rmtree_safe, d)
         log = os.path.join(d, "b.log")
         start = "start 2026-12-24 09:35:53 code=a1 model=m effort=high worker_context=0 timeout=0s resume=无\n"
+        auto = "warning: --mode auto is not available for this account; continuing in the default mode.\n"
+        wrong = 'error: invalid model selection (--model "m-high" --effort "high"): --effort is not supported for model "m-high"\n'
         for tail, is_net in (
             ("unknown model: m\n", False),  # 启动行里的 timeout=0s 不算断网
             ("dial tcp: i/o timeout\n", True),
             ("connection reset by peer\n--- net retry 1 ---\nunknown model: m\n", False),
             ("connection reset by peer\n--- self check ---\ncannot open the session\n", False),
+            (auto + wrong, True),  # 开跑时断网，模型列表没取到
+            (wrong, False),  # 真填错了模型
+            (auto + "root agent idle\n", False),
         ):
             with open(log, "w", encoding="utf-8") as f:
                 f.write(start + tail)
